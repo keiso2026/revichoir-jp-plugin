@@ -1,0 +1,931 @@
+// Headless DSP tests for ReviChoir (SPEC section 9).
+// Build with -DREVICHOIR_BUILD_TESTS=ON and run from the project
+// folder (the example-MIDI test reads examples/). With
+// --render-samples [dir] it instead writes the listening WAVs
+// (vowel morph / consonant phrase / chord / engine comparison).
+#include <JuceHeader.h>
+#include "../Source/PluginProcessor.h"
+#include "../Source/PluginEditor.h"
+#include "../Source/ParameterSnapshot.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <complex>
+#include <cstdio>
+#include <vector>
+
+namespace
+{
+constexpr double SR = 48000.0;
+int failures = 0;
+int checks = 0;
+void check (bool ok, const juce::String& what)
+{
+    ++checks;
+    std::printf ("%s %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8());
+    if (! ok) ++failures;
+}
+using P = ReviChoirAudioProcessor;
+void setParam (P& p, const char* id, float v)
+{
+    if (auto* pr = p.getValueTreeState().getParameter (id))
+        pr->setValueNotifyingHost (pr->convertTo0to1 (v));
+}
+float getParam (P& p, const char* id)
+{
+    return p.getValueTreeState().getRawParameterValue (id)->load();
+}
+
+struct Ev { int sample; juce::MidiMessage msg; };
+Ev noteOnAt (double t, int note, float vel = 0.9f, double sr = SR)
+{ return { (int) std::llround (t * sr), juce::MidiMessage::noteOn (1, note, vel) }; }
+Ev noteOffAt (double t, int note, double sr = SR)
+{ return { (int) std::llround (t * sr), juce::MidiMessage::noteOff (1, note) }; }
+
+// Renders scheduled MIDI events through the processor.
+juce::AudioBuffer<float> renderEvents (P& proc, std::vector<Ev> events,
+                                       double seconds, double sr = SR)
+{
+    std::stable_sort (events.begin(), events.end(),
+                      [] (const Ev& a, const Ev& b) { return a.sample < b.sample; });
+    const int total = (int) std::llround (seconds * sr);
+    juce::AudioBuffer<float> out (2, juce::jmax (1, total));
+    out.clear();
+    const int bs = 512;
+    juce::AudioBuffer<float> buf (2, bs);
+    size_t ei = 0;
+    for (int pos = 0; pos < total; pos += bs)
+    {
+        const int n = juce::jmin (bs, total - pos);
+        buf.clear();
+        juce::MidiBuffer midi;
+        while (ei < events.size() && events[ei].sample < pos + n)
+        {
+            midi.addEvent (events[ei].msg,
+                           juce::jlimit (0, n - 1, events[ei].sample - pos));
+            ++ei;
+        }
+        juce::AudioBuffer<float> view (buf.getArrayOfWritePointers(), 2, n);
+        proc.processBlock (view, midi);
+        for (int ch = 0; ch < 2; ++ch)
+            out.copyFrom (ch, pos, view, ch, 0, n);
+    }
+    return out;
+}
+
+struct Stats { double peak = 0, rms = 0, mean = 0; bool finite = true; };
+Stats statsOf (const juce::AudioBuffer<float>& buf, double t0 = 0.0,
+               double t1 = -1.0, double sr = SR)
+{
+    const int a = juce::jlimit (0, buf.getNumSamples(), (int) (t0 * sr));
+    const int b = t1 < 0 ? buf.getNumSamples()
+                         : juce::jlimit (a, buf.getNumSamples(), (int) (t1 * sr));
+    Stats s;
+    double sum = 0, sumSq = 0;
+    long long count = 0;
+    for (int n = a; n < b; ++n)
+        for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+        {
+            const float v = buf.getSample (ch, n);
+            if (! std::isfinite (v)) s.finite = false;
+            s.peak = std::max (s.peak, (double) std::abs (v));
+            sum += v; sumSq += (double) v * v; ++count;
+        }
+    if (count > 0)
+    {
+        s.mean = sum / (double) count;
+        s.rms = std::sqrt (sumSq / (double) count);
+    }
+    return s;
+}
+
+// Mono mixdown segment for spectral analysis.
+std::vector<float> monoSegment (const juce::AudioBuffer<float>& buf,
+                                double t0, int numSamples, double sr = SR)
+{
+    std::vector<float> seg ((size_t) numSamples, 0.0f);
+    const int a = (int) (t0 * sr);
+    for (int n = 0; n < numSamples; ++n)
+    {
+        const int idx = a + n;
+        if (idx >= 0 && idx < buf.getNumSamples())
+            seg[(size_t) n] = 0.5f * (buf.getSample (0, idx) + buf.getSample (1, idx));
+    }
+    return seg;
+}
+
+// Iterative FFT magnitude spectrum (Hann window), size power of 2.
+std::vector<double> magnitudeSpectrum (std::vector<float> x)
+{
+    const int n = (int) x.size();
+    for (int i = 0; i < n; ++i)
+        x[(size_t) i] *= 0.5f * (1.0f - std::cos (2.0f * juce::MathConstants<float>::pi
+                                                   * (float) i / (float) (n - 1)));
+    std::vector<std::complex<double>> a ((size_t) n);
+    for (int i = 0; i < n; ++i)
+        a[(size_t) i] = x[(size_t) i];
+    // Bit-reversal permutation.
+    for (int i = 1, j = 0; i < n; ++i)
+    {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1)
+            j ^= bit;
+        j ^= bit;
+        if (i < j)
+            std::swap (a[(size_t) i], a[(size_t) j]);
+    }
+    for (int len = 2; len <= n; len <<= 1)
+    {
+        const double ang = -2.0 * juce::MathConstants<double>::pi / len;
+        const std::complex<double> wlen (std::cos (ang), std::sin (ang));
+        for (int i = 0; i < n; i += len)
+        {
+            std::complex<double> w (1.0, 0.0);
+            for (int j = 0; j < len / 2; ++j)
+            {
+                const auto u = a[(size_t) (i + j)];
+                const auto v = a[(size_t) (i + j + len / 2)] * w;
+                a[(size_t) (i + j)] = u + v;
+                a[(size_t) (i + j + len / 2)] = u - v;
+                w *= wlen;
+            }
+        }
+    }
+    std::vector<double> mag ((size_t) (n / 2));
+    for (int i = 0; i < n / 2; ++i)
+        mag[(size_t) i] = std::abs (a[(size_t) i]);
+    return mag;
+}
+
+// Peak frequency/magnitude inside [lo, hi] Hz.
+std::pair<double, double> peakInBand (const std::vector<double>& mag,
+                                      double lo, double hi, double sr = SR)
+{
+    const double binHz = sr / (2.0 * (double) mag.size());
+    const int a = juce::jlimit (1, (int) mag.size() - 1, (int) (lo / binHz));
+    const int b = juce::jlimit (a, (int) mag.size() - 1, (int) (hi / binHz));
+    int best = a;
+    for (int i = a; i <= b; ++i)
+        if (mag[(size_t) i] > mag[(size_t) best])
+            best = i;
+    return { best * binHz, mag[(size_t) best] };
+}
+
+// Non-harmonic (aliasing + leakage) energy relative to harmonic
+// energy, in dB. Bins within +-2 of a harmonic count as harmonic.
+double aliasRatioDb (const std::vector<double>& mag, double f0, double sr = SR)
+{
+    const double binHz = sr / (2.0 * (double) mag.size());
+    double harm = 0, other = 0;
+    for (int i = 1; i < (int) mag.size(); ++i)
+    {
+        const double f = i * binHz;
+        if (f < 80.0 || f > 20000.0)
+            continue;
+        const double k = std::round (f / f0);
+        const bool isHarm = k >= 1 && std::abs (f - k * f0) <= 2.5 * binHz;
+        const double e = mag[(size_t) i] * mag[(size_t) i];
+        if (isHarm) harm += e; else other += e;
+    }
+    return 10.0 * std::log10 (juce::jmax (1.0e-20, other) / juce::jmax (1.0e-20, harm));
+}
+
+double spectralCentroid (const std::vector<double>& mag, double lo, double hi,
+                         double sr = SR)
+{
+    const double binHz = sr / (2.0 * (double) mag.size());
+    double num = 0, den = 0;
+    for (int i = 1; i < (int) mag.size(); ++i)
+    {
+        const double f = i * binHz;
+        if (f < lo || f > hi)
+            continue;
+        num += f * mag[(size_t) i];
+        den += mag[(size_t) i];
+    }
+    return den > 0 ? num / den : 0.0;
+}
+
+// Fresh processor with measurement-friendly settings.
+std::unique_ptr<P> makeProc (int engine, double sr = SR)
+{
+    auto p = std::make_unique<P>();
+    p->prepareToPlay (sr, 512);
+    setParam (*p, P::engineParameterID, (float) engine);
+    setParam (*p, P::voicesParameterID, 1.0f);
+    setParam (*p, P::detuneParameterID, 0.0f);
+    setParam (*p, P::widthParameterID, 0.0f);
+    setParam (*p, P::breathParameterID, 0.0f);
+    setParam (*p, P::vibratoDepthParameterID, 0.0f);
+    return p;
+}
+const char* engineName (int e) { return e == 0 ? "FOF" : e == 1 ? "VOSIM" : "PAF"; }
+const int vowelSelectorNote[5] = { 12, 14, 16, 17, 19 }; // a i u e o
+
+bool writeWav (const juce::File& file, const juce::AudioBuffer<float>& buf)
+{
+    file.getParentDirectory().createDirectory();
+    file.deleteFile();
+    juce::WavAudioFormat format;
+    std::unique_ptr<juce::FileOutputStream> stream (file.createOutputStream());
+    if (stream == nullptr)
+        return false;
+    std::unique_ptr<juce::AudioFormatWriter> writer (
+        format.createWriterFor (stream.get(), SR, 2, 16, {}, 0));
+    if (writer == nullptr)
+        return false;
+    stream.release();
+    return writer->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
+}
+
+int renderSamples (const juce::File& dir)
+{
+    dir.createDirectory();
+    int written = 0;
+    // 1. Vowel morph a-i-u-e-o on one held note (default preset).
+    {
+        P p; p.prepareToPlay (SR, 512);
+        std::vector<Ev> ev;
+        ev.push_back (noteOnAt (0.05, 12));       // vowel a
+        ev.push_back (noteOnAt (0.10, 60, 0.85f));
+        const int sel[4] = { 14, 16, 17, 19 };    // i u e o
+        for (int i = 0; i < 4; ++i)
+            ev.push_back (noteOnAt (0.85 + 0.75 * i, sel[i]));
+        ev.push_back (noteOnAt (3.85, 12));
+        ev.push_back (noteOffAt (4.45, 60));
+        auto buf = renderEvents (p, ev, 4.9);
+        if (writeWav (dir.getChildFile ("vowel-morph.wav"), buf)) ++written;
+    }
+    // 2. Consonant phrase: ka shi tsu ji fu (selector + melody).
+    {
+        P p; p.prepareToPlay (SR, 512);
+        struct Syl { int consNote; int vowelNote; int pitch; };
+        // k=26, s=28 + i, t=29 + u, z=27 + i, h=33 + u
+        const Syl phrase[5] = { { 26, 12, 60 }, { 28, 14, 62 }, { 29, 16, 64 },
+                                { 27, 14, 65 }, { 33, 16, 67 } };
+        std::vector<Ev> ev;
+        double t = 0.10;
+        for (const auto& s : phrase)
+        {
+            ev.push_back (noteOnAt (t, s.consNote));
+            ev.push_back (noteOnAt (t, s.vowelNote));
+            ev.push_back (noteOnAt (t + 0.02, s.pitch, 0.9f));
+            ev.push_back (noteOffAt (t + 0.42, s.pitch));
+            t += 0.50;
+        }
+        auto buf = renderEvents (p, ev, t + 0.4);
+        if (writeWav (dir.getChildFile ("consonant-phrase.wav"), buf)) ++written;
+    }
+    // 3. Chord: C major, first note articulates "ka", others join,
+    //    vowel morphs a -> o -> a.
+    {
+        P p; p.prepareToPlay (SR, 512);
+        std::vector<Ev> ev;
+        ev.push_back (noteOnAt (0.05, 26)); // k
+        ev.push_back (noteOnAt (0.05, 12)); // a
+        ev.push_back (noteOnAt (0.10, 60, 0.9f));
+        ev.push_back (noteOnAt (0.16, 64, 0.8f));
+        ev.push_back (noteOnAt (0.22, 67, 0.8f));
+        ev.push_back (noteOnAt (0.28, 72, 0.7f));
+        ev.push_back (noteOnAt (1.30, 19)); // o
+        ev.push_back (noteOnAt (2.20, 12)); // a
+        for (int n : { 60, 64, 67, 72 })
+            ev.push_back (noteOffAt (3.10, n));
+        auto buf = renderEvents (p, ev, 3.7);
+        if (writeWav (dir.getChildFile ("chord.wav"), buf)) ++written;
+    }
+    // 4. Engine comparison: same short phrase FOF / VOSIM / PAF.
+    {
+        juce::AudioBuffer<float> all (2, (int) (7.5 * SR));
+        all.clear();
+        int writePos = 0;
+        for (int engine = 0; engine < 3; ++engine)
+        {
+            P p; p.prepareToPlay (SR, 512);
+            setParam (p, P::engineParameterID, (float) engine);
+            std::vector<Ev> ev;
+            const int pitches[3] = { 60, 64, 67 };
+            const int cons[3] = { 26, 28, 29 };   // k, s, t
+            const int vows[3] = { 12, 14, 16 };   // a, i, u
+            double t = 0.10;
+            for (int i = 0; i < 3; ++i)
+            {
+                ev.push_back (noteOnAt (t, cons[i]));
+                ev.push_back (noteOnAt (t, vows[i]));
+                ev.push_back (noteOnAt (t + 0.02, pitches[i], 0.9f));
+                ev.push_back (noteOffAt (t + 0.55, pitches[i]));
+                t += 0.65;
+            }
+            auto buf = renderEvents (p, ev, 2.3);
+            const int n = juce::jmin (buf.getNumSamples(),
+                                      all.getNumSamples() - writePos);
+            for (int ch = 0; ch < 2; ++ch)
+                all.copyFrom (ch, writePos, buf, ch, 0, n);
+            writePos += (int) (2.5 * SR);
+        }
+        if (writeWav (dir.getChildFile ("engine-compare.wav"), all)) ++written;
+    }
+    std::printf ("wrote %d sample WAVs to %s\n", written,
+                 dir.getFullPathName().toRawUTF8());
+    return written == 4 ? 0 : 1;
+}
+} // namespace
+
+int main (int argc, char* argv[])
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    for (int i = 1; i < argc; ++i)
+        if (juce::String (argv[i]) == "--render-samples")
+        {
+            const auto dir = i + 1 < argc
+                ? juce::File (argv[i + 1])
+                : juce::File::getCurrentWorkingDirectory().getChildFile ("samples");
+            return renderSamples (dir);
+        }
+
+    // --- Factory preset count and defaults (SPEC 5) ---
+    {
+        P p;
+        int count = 0;
+        if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
+                p.getValueTreeState().getParameter (P::presetParameterID)))
+            count = choice->choices.size();
+        check (count == 14, "factory presets == 14");
+        check (getParam (p, P::engineParameterID) == 0.0f
+               && getParam (p, P::voicesParameterID) == 3.0f
+               && getParam (p, P::presetParameterID) == 0.0f,
+               "startup defaults == 001 FOF Choir");
+    }
+
+    // --- Vowel formant peaks, 5 vowels x 3 engines (FFT) ---
+    {
+        const double formants[5][2] = { { 730, 1090 }, { 270, 2290 },
+                                        { 300, 870 }, { 530, 1840 },
+                                        { 570, 840 } };
+        const char* vnames[5] = { "a", "i", "u", "e", "o" };
+        for (int engine = 0; engine < 3; ++engine)
+            for (int v = 0; v < 5; ++v)
+            {
+                auto p = makeProc (engine);
+                auto buf = renderEvents (*p,
+                    { noteOnAt (0.0, vowelSelectorNote[v]),
+                      noteOnAt (0.02, 48, 0.95f) }, 1.4);
+                auto mag = magnitudeSpectrum (monoSegment (buf, 0.9, 16384));
+                const double globalPeak = *std::max_element (mag.begin(), mag.end());
+                bool ok = true;
+                juce::String detail;
+                for (int f = 0; f < 2; ++f)
+                {
+                    const double target = formants[v][f];
+                    const double lo = f == 1
+                        ? std::sqrt (formants[v][0] * formants[v][1])
+                        : target * 0.6;
+                    auto [peakFreq, peakMag] = peakInBand (mag, lo,
+                                                           target * 1.45);
+                    const double ratio = peakFreq / target;
+                    const double relDb = 20.0 * std::log10 (
+                        juce::jmax (1.0e-12, peakMag) / juce::jmax (1.0e-12, globalPeak));
+                    detail += juce::String::formatted (" F%d %.0f->%.0fHz %.1fdB",
+                                                       f + 1, target, peakFreq, relDb);
+                    if (ratio < 0.72 || ratio > 1.35 || relDb < -32.0)
+                        ok = false;
+                }
+                check (ok, juce::String (engineName (engine)) + " vowel " + vnames[v]
+                           + " formant peaks:" + detail);
+            }
+    }
+
+    // --- Engine level calibration print (single voice, note 60) ---
+    for (int engine = 0; engine < 3; ++engine)
+    {
+        auto p = makeProc (engine);
+        auto buf = renderEvents (*p, { noteOnAt (0.02, 60, 0.9f) }, 1.2);
+        auto s = statsOf (buf, 0.6, 1.1);
+        std::printf ("INFO level %s note60 vowel a peak %.3f rms %.3f mean %.5f\n",
+                     engineName (engine), s.peak, s.rms, s.mean);
+        check (s.finite && s.peak > 0.08 && s.peak < 1.2,
+               juce::String (engineName (engine)) + " single-voice level sane");
+    }
+
+    // --- FOF grain launch period ---
+    {
+        auto p = makeProc (0);
+        renderEvents (*p, { noteOnAt (0.0, 60, 0.9f) }, 0.4);
+        const auto before = p->getDebugGrainLaunchCount();
+        renderEvents (*p, {}, 1.0);
+        const auto launched = p->getDebugGrainLaunchCount() - before;
+        const double expected = 5.0 * 261.63; // 5 formants x f0 per second
+        std::printf ("INFO FOF grains/s %llu expected %.0f active grains %d\n",
+                     (unsigned long long) launched, expected,
+                     p->getDebugActiveGrainCount());
+        check (std::abs ((double) launched - expected) < expected * 0.06,
+               "FOF grain launch rate == 5 formants x f0");
+        check (p->getDebugActiveGrainCount() <= keisoplug::PluginDSP::grainPoolSize,
+               "FOF grain pool bounded");
+    }
+
+    // --- VOSIM pulse count + DC removal ---
+    {
+        using keisoplug::PluginDSP;
+        check (PluginDSP::vosimPulseCount (50.0f, 261.63, 730.0) == 2,
+               "VOSIM pulse count fits period (730Hz at f0 262 -> 2)");
+        check (PluginDSP::vosimPulseCount (100.0f, 130.81, 4500.0) == 16,
+               "VOSIM pulse count cap at Grain 100 -> 16");
+        check (PluginDSP::vosimPulseCount (50.0f, 1046.5, 730.0) == 0,
+               "VOSIM skips formant below f0");
+        auto p = makeProc (1);
+        auto buf = renderEvents (*p, { noteOnAt (0.02, 60, 0.9f) }, 1.2);
+        auto s = statsOf (buf, 0.6, 1.1);
+        std::printf ("INFO VOSIM DC mean %.6f\n", s.mean);
+        check (std::abs (s.mean) < 0.01, "VOSIM DC removed (|mean| < 0.01)");
+    }
+
+    // --- PAF phase alignment (folded waveform peaks at period start) ---
+    {
+        auto p = makeProc (2);
+        const double f0 = 130.81; // note 48
+        auto buf = renderEvents (*p, { noteOnAt (0.1, 48, 0.95f) }, 1.4);
+        double bins[100] = {};
+        int counts[100] = {};
+        const int startSample = (int) (0.1 * SR);
+        for (int n = (int) (0.7 * SR); n < (int) (1.3 * SR); ++n)
+        {
+            const double phase = std::fmod ((n - startSample) * f0 / SR, 1.0);
+            const int bin = juce::jlimit (0, 99, (int) (phase * 100.0));
+            bins[bin] += 0.5 * (buf.getSample (0, n) + buf.getSample (1, n));
+            ++counts[bin];
+        }
+        int peakBin = 0;
+        for (int i = 0; i < 100; ++i)
+        {
+            bins[i] /= juce::jmax (1, counts[i]);
+            if (bins[i] > bins[peakBin])
+                peakBin = i;
+        }
+        std::printf ("INFO PAF folded peak bin %d/100 (0 = period start)\n", peakBin);
+        check (peakBin <= 10 || peakBin >= 90,
+               "PAF formants phase-aligned at period start (within 10%)");
+    }
+
+    // --- Aliasing measurement, high pitch, hard grain ---
+    for (int engine = 0; engine < 3; ++engine)
+    {
+        auto p = makeProc (engine);
+        setParam (*p, P::grainParameterID, 100.0f);
+        setParam (*p, P::bandwidthParameterID, 200.0f);
+        setParam (*p, P::brightnessParameterID, 100.0f);
+        auto buf = renderEvents (*p, { noteOnAt (0.02, 84, 0.95f) }, 1.2);
+        auto mag = magnitudeSpectrum (monoSegment (buf, 0.7, 16384));
+        const double ratio = aliasRatioDb (mag, 1046.50);
+        std::printf ("INFO alias %s note84 grain100 bw200 bright100: %.1f dB\n",
+                     engineName (engine), ratio);
+        check (ratio < -30.0,
+               juce::String (engineName (engine)) + " aliasing below -30 dB at note 84");
+    }
+    // Default settings at a singing pitch, for the record.
+    for (int engine = 0; engine < 3; ++engine)
+    {
+        auto p = makeProc (engine);
+        auto buf = renderEvents (*p, { noteOnAt (0.02, 72, 0.9f) }, 1.2);
+        auto mag = magnitudeSpectrum (monoSegment (buf, 0.7, 16384));
+        std::printf ("INFO alias %s note72 defaults: %.1f dB\n",
+                     engineName (engine), aliasRatioDb (mag, 523.25));
+    }
+
+    // --- Consonant segments: ka closure/burst/vowel, s frication ---
+    {
+        auto p = makeProc (0);
+        auto buf = renderEvents (*p,
+            { noteOnAt (0.0, 26), noteOnAt (0.0, 12), noteOnAt (0.10, 60, 0.9f) },
+            0.8);
+        const double closure = statsOf (buf, 0.115, 0.145).rms;
+        const double onset = statsOf (buf, 0.16, 0.22).rms;
+        const double vowel = statsOf (buf, 0.35, 0.6).rms;
+        std::printf ("INFO ka rms closure %.4f onset %.4f vowel %.4f\n",
+                     closure, onset, vowel);
+        check (closure < 0.02, "ka closure is (near) silent");
+        check (onset > 0.03 && vowel > 0.05, "ka burst+vowel follow the closure");
+    }
+    double centroidS = 0, centroidSh = 0;
+    for (int which = 0; which < 2; ++which)
+    {
+        auto p = makeProc (0);
+        // s + a, then s + i (= shi)
+        auto buf = renderEvents (*p,
+            { noteOnAt (0.0, 28), noteOnAt (0.0, which == 0 ? 12 : 14),
+              noteOnAt (0.10, 60, 0.9f) }, 0.8);
+        const double fric = statsOf (buf, 0.13, 0.19).rms;
+        auto mag = magnitudeSpectrum (monoSegment (buf, 0.12, 4096));
+        const double centroid = spectralCentroid (mag, 500.0, 12000.0);
+        std::printf ("INFO %s frication rms %.4f centroid %.0f Hz\n",
+                     which == 0 ? "sa" : "shi", fric, centroid);
+        check (fric > 0.02, juce::String (which == 0 ? "s" : "shi")
+                             + " frication noise before vowel");
+        if (which == 0) centroidS = centroid; else centroidSh = centroid;
+    }
+    check (centroidSh < centroidS, "shi noise band lower than s (allophone)");
+
+    // --- Selector latching + romaji / allophones ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        auto select = [&p] (std::vector<Ev> ev) { renderEvents (p, ev, 0.05); };
+        select ({ noteOnAt (0, 28), noteOnAt (0, 14) });
+        check (p.getSyllableRomaji() == "shi", "romaji s+i = shi");
+        select ({ noteOnAt (0, 29), noteOnAt (0, 14) });
+        check (p.getSyllableRomaji() == "chi", "romaji t+i = chi");
+        select ({ noteOnAt (0, 29), noteOnAt (0, 16) });
+        check (p.getSyllableRomaji() == "tsu", "romaji t+u = tsu");
+        select ({ noteOnAt (0, 33), noteOnAt (0, 16) });
+        check (p.getSyllableRomaji() == "fu", "romaji h+u = fu");
+        select ({ noteOnAt (0, 27), noteOnAt (0, 14) });
+        check (p.getSyllableRomaji() == "ji", "romaji z+i = ji");
+        select ({ noteOnAt (0, 26), noteOnAt (0, 12), noteOnAt (0, 39) }); // k a palatal
+        check (p.getSyllableRomaji() == "kya", "romaji palatal k+a = kya");
+        select ({ noteOffAt (0, 26), noteOffAt (0, 12) });
+        check (p.getSyllableRomaji() == "kya", "selector note-offs keep the latch");
+        select ({ noteOnAt (0, 40) }); // moraic n
+        check (p.getSyllableRomaji() == "n", "romaji moraic n");
+        select ({ noteOnAt (0, 42) }); // breath
+        check (p.getSyllableRomaji() == "(a)", "romaji breath (a)");
+        // GUI path shares the same state.
+        p.selectConsonant (keisoplug::Cons::K);
+        p.selectVowel (0);
+        check (p.getSyllableRomaji() == "ka", "GUI selection shares MIDI state");
+    }
+
+    // --- Chord consonant rule + legato + vowel morph ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        renderEvents (p, { noteOnAt (0, 26), noteOnAt (0, 12),
+                           noteOnAt (0.02, 60, 0.9f) }, 0.3);
+        check (p.getDebugArticulationCount() == 1,
+               "chord: first note articulates the consonant");
+        renderEvents (p, { noteOnAt (0, 64, 0.85f), noteOnAt (0.05, 67, 0.85f) }, 0.3);
+        check (p.getDebugArticulationCount() == 1,
+               "chord: added notes do not repeat the consonant");
+        check (p.getDebugActiveVoiceCount() >= 3, "chord: three voices sounding");
+        renderEvents (p, { noteOffAt (0, 60), noteOffAt (0, 64), noteOffAt (0, 67) }, 0.5);
+        renderEvents (p, { noteOnAt (0.02, 60, 0.9f) }, 0.3);
+        check (p.getDebugArticulationCount() == 2,
+               "chord: after all released the next note articulates again");
+        // Vowel morph while sounding: no re-articulation.
+        auto buf = renderEvents (p, { noteOnAt (0.05, 19) }, 0.5); // -> o
+        check (p.getDebugArticulationCount() == 2,
+               "vowel selector morphs without re-articulation");
+        check (statsOf (buf, 0.2, 0.45).rms > 0.03, "vowel morph keeps sounding");
+    }
+    {
+        P p; p.prepareToPlay (SR, 512);
+        renderEvents (p, { noteOnAt (0, 24), noteOnAt (0, 12),
+                           noteOnAt (0.02, 60, 0.9f) }, 0.35);
+        auto buf = renderEvents (p, { noteOnAt (0.0, 64, 0.9f),
+                                      noteOffAt (0.05, 60) }, 0.4);
+        check (p.getDebugArticulationCount() == 0,
+               "legato: overlapping melody note does not re-articulate");
+        check (p.getDebugActiveVoiceCount() == 1,
+               "legato: single voice glides to the new pitch");
+        check (statsOf (buf, 0.0, 0.35).rms > 0.03, "legato: no gap in sound");
+    }
+
+    // --- Moraic n / small tsu / breath syllables ---
+    {
+        auto p = makeProc (0);
+        auto buf = renderEvents (*p, { noteOnAt (0, 40), noteOnAt (0.05, 60, 0.9f) }, 0.8);
+        check (statsOf (buf, 0.3, 0.6).rms > 0.02, "moraic n hums");
+    }
+    {
+        auto p = makeProc (0);
+        auto buf = renderEvents (*p,
+            { noteOnAt (0, 26), noteOnAt (0, 12), noteOnAt (0.05, 60, 0.9f),
+              noteOnAt (0.5, 41), noteOnAt (0.52, 62, 0.9f) }, 1.0);
+        const double before = statsOf (buf, 0.35, 0.48).rms;
+        const double during = statsOf (buf, 0.56, 0.62).rms;
+        std::printf ("INFO small tsu rms before %.4f during %.4f\n", before, during);
+        check (before > 0.03 && during < 0.02, "small tsu cuts the choir");
+    }
+    {
+        auto p = makeProc (0);
+        auto buf = renderEvents (*p, { noteOnAt (0, 42), noteOnAt (0.05, 60, 0.9f) }, 0.8);
+        auto s = statsOf (buf, 0.3, 0.6);
+        check (s.finite && s.rms > 0.005, "breath syllable is whispered noise");
+    }
+
+    // --- Panic ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        renderEvents (p, { noteOnAt (0.02, 60, 0.9f), noteOnAt (0.02, 64, 0.9f) }, 0.4);
+        p.panic();
+        auto buf = renderEvents (p, {}, 0.3);
+        check (statsOf (buf).peak < 0.001, "PANIC silences all voices");
+    }
+
+    // --- CC74 writes Formant; CC1/CC11 stay finite ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        std::vector<Ev> ev;
+        ev.push_back ({ 0, juce::MidiMessage::controllerEvent (1, 74, 127) });
+        ev.push_back ({ 0, juce::MidiMessage::controllerEvent (1, 1, 127) });
+        ev.push_back ({ 0, juce::MidiMessage::controllerEvent (1, 11, 64) });
+        ev.push_back (noteOnAt (0.02, 60, 0.9f));
+        auto buf = renderEvents (p, ev, 0.6);
+        check (std::abs (getParam (p, P::formantParameterID) - 50.0f) < 1.0f,
+               "CC74 writes the Formant parameter");
+        check (statsOf (buf).finite, "CC1/CC11 render finite");
+    }
+
+    // --- Deterministic ensemble (same performance, same result) ---
+    {
+        auto renderPhrase = []
+        {
+            P p; p.prepareToPlay (SR, 512);
+            return renderEvents (p, { noteOnAt (0, 26), noteOnAt (0.02, 60, 0.9f),
+                                      noteOnAt (0.1, 64, 0.8f),
+                                      noteOnAt (0.2, 67, 0.8f) }, 0.8);
+        };
+        auto a = renderPhrase();
+        auto b = renderPhrase();
+        double maxDiff = 0;
+        for (int n = 0; n < a.getNumSamples(); ++n)
+            maxDiff = std::max (maxDiff, (double) std::abs (a.getSample (0, n)
+                                                            - b.getSample (0, n)));
+        check (maxDiff == 0.0, "ensemble spread is deterministic");
+    }
+
+    // --- Parameter extremes + sample rates ---
+    for (int engine = 0; engine < 3; ++engine)
+    {
+        auto p = makeProc (engine);
+        setParam (*p, P::voicesParameterID, 4.0f);
+        setParam (*p, P::formantParameterID, engine == 1 ? -50.0f : 50.0f);
+        setParam (*p, P::bandwidthParameterID, engine == 2 ? 50.0f : 200.0f);
+        setParam (*p, P::grainParameterID, engine == 1 ? 0.0f : 100.0f);
+        setParam (*p, P::brightnessParameterID, 100.0f);
+        setParam (*p, P::breathParameterID, 100.0f);
+        setParam (*p, P::consonantLevelParameterID, 12.0f);
+        setParam (*p, P::detuneParameterID, 30.0f);
+        setParam (*p, P::widthParameterID, 100.0f);
+        setParam (*p, P::vibratoDepthParameterID, 100.0f);
+        setParam (*p, P::outputParameterID, 12.0f);
+        std::vector<Ev> ev { noteOnAt (0, 28), noteOnAt (0, 14) };
+        for (int n = 0; n < 8; ++n)
+            ev.push_back (noteOnAt (0.05 + 0.03 * n, 55 + n * 2, 1.0f));
+        auto buf = renderEvents (*p, ev, 1.0);
+        auto s = statsOf (buf);
+        std::printf ("INFO extremes %s peak %.3f rms %.3f\n",
+                     engineName (engine), s.peak, s.rms);
+        check (s.finite && s.peak < 4.0 && s.rms > 0.01,
+               juce::String (engineName (engine)) + " extremes finite, bounded, sounding");
+    }
+    for (double sr : { 44100.0, 96000.0, 192000.0 })
+    {
+        auto p = makeProc (0, sr);
+        auto buf = renderEvents (*p, { noteOnAt (0.02, 60, 0.9f, sr) }, 0.6, sr);
+        auto s = statsOf (buf, 0.3, 0.55, sr);
+        check (s.finite && s.rms > 0.02,
+               juce::String::formatted ("sample rate %.0f finite and sounding", sr));
+    }
+
+    // --- CPU worst case: 16 notes x 4 ensemble voices ---
+    for (int engine = 0; engine < 3; ++engine)
+    {
+        P p; p.prepareToPlay (SR, 512);
+        setParam (p, P::engineParameterID, (float) engine);
+        setParam (p, P::voicesParameterID, 4.0f);
+        std::vector<Ev> ev;
+        for (int n = 0; n < 16; ++n)
+            ev.push_back (noteOnAt (0.02, 48 + n, 0.9f));
+        renderEvents (p, ev, 0.5); // settle / fill grain pool
+        const auto t0 = std::chrono::steady_clock::now();
+        auto buf = renderEvents (p, {}, 2.0);
+        const double wall = std::chrono::duration<double> (
+            std::chrono::steady_clock::now() - t0).count();
+        std::printf ("INFO CPU %s 16 notes x 4 voices: %.1f%% of realtime "
+                     "(2.0 s audio in %.3f s wall, active grains %d)\n",
+                     engineName (engine), wall / 2.0 * 100.0, wall,
+                     p.getDebugActiveGrainCount());
+        check (statsOf (buf).finite && wall < 2.0,
+               juce::String (engineName (engine)) + " worst case faster than realtime");
+    }
+
+    // --- Every factory preset sets every sound parameter ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        juce::AudioBuffer<float> buf (2, 512);
+        juce::MidiBuffer midi;
+        auto runBlock = [&] { buf.clear(); p.processBlock (buf, midi); };
+        const char* snapIds[] = {
+            P::engineParameterID, P::formantParameterID, P::bandwidthParameterID,
+            P::grainParameterID, P::brightnessParameterID, P::breathParameterID,
+            P::consonantLevelParameterID, P::consonantTimeParameterID,
+            P::glideParameterID, P::voicesParameterID, P::detuneParameterID,
+            P::widthParameterID, P::vibratoRateParameterID,
+            P::vibratoDepthParameterID, P::velSensParameterID
+        };
+        bool allOk = true;
+        for (int preset = 0; preset < 14; ++preset)
+        {
+            setParam (p, P::presetParameterID, (float) preset);
+            p.requestPresetReapply (preset);
+            runBlock();
+            std::vector<float> captured;
+            for (auto* id : snapIds)
+                captured.push_back (getParam (p, id));
+            // Scramble everything, including Output.
+            for (auto* id : snapIds)
+                setParam (p, id, getParam (p, id) + 7.0f);
+            setParam (p, P::outputParameterID, -6.0f);
+            p.requestPresetReapply (preset);
+            runBlock();
+            for (size_t i = 0; i < captured.size(); ++i)
+                if (std::abs (getParam (p, snapIds[i]) - captured[i]) > 0.01f)
+                    allOk = false;
+            if (std::abs (getParam (p, P::outputParameterID) + 6.0f) > 0.01f)
+                allOk = false;
+        }
+        check (allOk, "all 14 presets set all 15 sound params, Output untouched");
+    }
+
+    // --- Snapshot / A-B / user preset, Output excluded ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        setParam (p, P::grainParameterID, 33.0f);
+        setParam (p, P::outputParameterID, -9.0f);
+        auto snap = p.captureParameterSnapshot();
+        setParam (p, P::grainParameterID, 77.0f);
+        setParam (p, P::outputParameterID, 3.0f);
+        p.applyParameterSnapshot (snap);
+        check (std::abs (getParam (p, P::grainParameterID) - 33.0f) < 0.01f,
+               "snapshot round-trip restores values");
+        check (std::abs (getParam (p, P::outputParameterID) - 3.0f) < 0.01f,
+               "snapshot excludes Output");
+
+        setParam (p, P::grainParameterID, 25.0f);
+        p.copyABSlotAToB();
+        check (p.getABSlot (1).initialised, "A/B copy initialises slot B");
+        setParam (p, P::grainParameterID, 60.0f);
+        p.setActiveABSlot (1);
+        check (std::abs (getParam (p, P::grainParameterID) - 25.0f) < 0.01f,
+               "switching to B restores the copied values");
+        p.setActiveABSlot (0);
+        check (std::abs (getParam (p, P::grainParameterID) - 60.0f) < 0.01f,
+               "switching back to A restores A's edits");
+
+        const juce::String name = "ReviChoir Self Test";
+        keisoplug::deleteUserPreset (name);
+        setParam (p, P::grainParameterID, 42.0f);
+        setParam (p, P::outputParameterID, -4.0f);
+        check (p.saveUserPreset (name), "user preset save");
+        check (p.userPresetExists (name), "user preset exists after save");
+        setParam (p, P::grainParameterID, 5.0f);
+        setParam (p, P::outputParameterID, 2.0f);
+        check (p.loadUserPreset (name)
+               && std::abs (getParam (p, P::grainParameterID) - 42.0f) < 0.01f
+               && std::abs (getParam (p, P::outputParameterID) - 2.0f) < 0.01f,
+               "user preset load restores values, Output untouched");
+        check (p.deleteUserPreset (name), "user preset delete");
+    }
+
+    // --- Program change: factory and user ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        juce::AudioBuffer<float> buf (2, 512);
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::programChange (1, 5), 0); // 006 PAF Choir
+        p.processBlock (buf, midi);
+        p.applyPendingProgramChange();
+        juce::MidiBuffer empty;
+        p.processBlock (buf, empty);
+        check (getParam (p, P::engineParameterID) == 2.0f
+               && getParam (p, P::presetParameterID) == 5.0f,
+               "PC5 loads 006 PAF Choir");
+        const juce::String name = "ReviChoir PC Test";
+        keisoplug::deleteUserPreset (name);
+        setParam (p, P::grainParameterID, 66.0f);
+        p.saveUserPreset (name);
+        setParam (p, P::grainParameterID, 10.0f);
+        // First user preset in name order may not be ours if others
+        // exist; find its index.
+        const auto names = p.getUserPresetNames();
+        const int idx = names.indexOf (name);
+        juce::MidiBuffer midi2;
+        midi2.addEvent (juce::MidiMessage::programChange (1, 14 + idx), 0);
+        p.processBlock (buf, midi2);
+        p.applyPendingProgramChange();
+        check (idx >= 0 && std::abs (getParam (p, P::grainParameterID) - 66.0f) < 0.01f,
+               "PC14+ loads user preset in menu order");
+        p.deleteUserPreset (name);
+    }
+
+    // --- State save/restore round-trip ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        setParam (p, P::engineParameterID, 2.0f);
+        setParam (p, P::grainParameterID, 71.0f);
+        setParam (p, P::outputParameterID, -3.0f);
+        p.copyABSlotAToB();
+        juce::MemoryBlock state;
+        p.getStateInformation (state);
+        P q; q.prepareToPlay (SR, 512);
+        q.setStateInformation (state.getData(), (int) state.getSize());
+        check (getParam (q, P::engineParameterID) == 2.0f
+               && std::abs (getParam (q, P::grainParameterID) - 71.0f) < 0.01f
+               && std::abs (getParam (q, P::outputParameterID) + 3.0f) < 0.01f
+               && q.getABSlot (1).initialised,
+               "state round-trip restores params and A/B");
+    }
+
+    // --- Example MIDIs from the companion instrument play back ---
+    {
+        const auto examplesDir = juce::File::getCurrentWorkingDirectory()
+                                     .getChildFile ("examples");
+        const auto files = examplesDir.findChildFiles (juce::File::findFiles,
+                                                       false, "*.mid");
+        check (files.size() >= 4, "example MIDIs present in examples/");
+        for (const auto& file : files)
+        {
+            juce::FileInputStream stream (file);
+            juce::MidiFile midiFile;
+            const bool read = stream.openedOk() && midiFile.readFrom (stream);
+            check (read, "example MIDI readable: " + file.getFileName());
+            if (! read)
+                continue;
+            midiFile.convertTimestampTicksToSeconds();
+            std::vector<Ev> ev;
+            double lastTime = 0;
+            for (int track = 0; track < midiFile.getNumTracks(); ++track)
+                if (auto* seq = midiFile.getTrack (track))
+                    for (int i = 0; i < seq->getNumEvents(); ++i)
+                    {
+                        auto* holder = seq->getEventPointer (i);
+                        const double t = holder->message.getTimeStamp();
+                        lastTime = std::max (lastTime, t);
+                        ev.push_back ({ (int) std::llround (t * SR), holder->message });
+                    }
+            P p; p.prepareToPlay (SR, 512);
+            auto buf = renderEvents (p, ev, juce::jmin (60.0, lastTime + 1.0));
+            auto s = statsOf (buf);
+            std::printf ("INFO example %s %.1f s peak %.3f rms %.4f\n",
+                         file.getFileName().toRawUTF8(), lastTime, s.peak, s.rms);
+            check (s.finite && s.peak > 0.05 && s.rms > 0.005,
+                   "example MIDI plays finite and sounding: " + file.getFileName());
+        }
+    }
+
+    // --- Editor sequence tests (through the editor paths) ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> editorBase (p.createEditor());
+        auto* editor = dynamic_cast<ReviChoirAudioProcessorEditor*> (editorBase.get());
+        check (editor != nullptr, "editor created");
+        if (editor != nullptr)
+        {
+            check (editor->getWidth() == 860 && editor->getHeight() == 540,
+                   "editor size 860x540");
+            int presenterCalls = 0;
+            std::function<void (int)> menuCallback;
+            editor->setPresetMenuPresenter (
+                [&] (juce::PopupMenu, std::function<void (int)> cb)
+                {
+                    ++presenterCalls;
+                    menuCallback = std::move (cb);
+                });
+            // Menu opens repeatedly; dismissing changes nothing.
+            const float grainBefore = getParam (p, P::grainParameterID);
+            editor->openPresetMenu();
+            menuCallback (0);
+            editor->openPresetMenu();
+            menuCallback (0);
+            check (presenterCalls == 2 && editor->getPresetMenuOpenCount() == 2,
+                   "editor: preset menu opens repeatedly");
+            check (getParam (p, P::grainParameterID) == grainBefore,
+                   "editor: dismissing the menu changes nothing");
+            // Select 003, edit, re-select 003: preset value returns.
+            juce::AudioBuffer<float> buf (2, 512);
+            juce::MidiBuffer midi;
+            editor->openPresetMenu();
+            menuCallback (3); // 003 Cathedral Choir, grain 40
+            p.processBlock (buf, midi);
+            check (std::abs (getParam (p, P::grainParameterID) - 40.0f) < 0.01f,
+                   "editor: menu selection applies 003");
+            check (editor->getDisplayedPresetText() == "003: Cathedral Choir",
+                   "editor: preset display shows numbered name");
+            setParam (p, P::grainParameterID, 11.0f);
+            editor->openPresetMenu();
+            menuCallback (3);
+            p.processBlock (buf, midi);
+            check (std::abs (getParam (p, P::grainParameterID) - 40.0f) < 0.01f,
+                   "editor: re-selecting same preset restores its values");
+            // A/B: edit in A, switch to B, back to A: edit survives.
+            setParam (p, P::grainParameterID, 23.0f);
+            p.setActiveABSlot (1);
+            setParam (p, P::grainParameterID, 88.0f);
+            p.setActiveABSlot (0);
+            check (std::abs (getParam (p, P::grainParameterID) - 23.0f) < 0.01f,
+                   "editor: A/B switch away and back keeps A's edit");
+        }
+    }
+
+    std::printf ("%d checks, %d failures\n", checks, failures);
+    std::printf (failures == 0 ? "ALL CHECKS PASSED\n" : "SOME CHECKS FAILED\n");
+    return failures == 0 ? 0 : 1;
+}
