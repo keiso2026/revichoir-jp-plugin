@@ -159,6 +159,13 @@ public:
     static constexpr int maxSubVoices = 4;
     static constexpr int grainPoolSize = 768;
 
+    // Consonant formant locus for a following vowel (0=a 1=i 2=u
+    // 3=e 4=o). Exposed for tests; see locusFormants().
+    static void consonantLocus (Art art, int vowel, float& f1, float& f2)
+    {
+        locusFormants (art, vowel, f1, f2);
+    }
+
     void prepare (double newSampleRate, int /*maxBlockSize*/)
     {
         sampleRate = newSampleRate > 0 ? newSampleRate : 44100.0;
@@ -689,7 +696,15 @@ private:
     }
     static constexpr float baseBandwidth[5] = { 90.0f, 110.0f, 160.0f, 220.0f, 300.0f };
 
-    static void locusFormants (Art art, float& f1, float& f2)
+    // Consonant locus depends on the following vowel (v1.0.1):
+    // a fixed high F2 locus for plain consonants sweeps down to a
+    // back vowel (a/u/o) like a y-glide, so "ko" was heard as
+    // "kyo". Plain (non-palatal) loci are therefore capped at the
+    // vowel's own F2 plus a consonant-specific margin, which only
+    // bites before back vowels; before i/e the original locus
+    // stands. Palatal articulations and Y keep their high locus,
+    // so "kyo" stays clearly apart from "ko".
+    static void locusFormants (Art art, int vowel, float& f1, float& f2)
     {
         switch (art)
         {
@@ -715,6 +730,19 @@ private:
             case Art::Ry: f1 = 320; f2 = 2000; break;
             default:      f1 = 400; f2 = 1400; break;
         }
+        float margin = -1.0f; // <0: no cap (palatal / already low)
+        switch (art)
+        {
+            case Art::K: case Art::G:   margin = 450.0f; break;
+            case Art::T: case Art::D:   margin = 500.0f; break;
+            case Art::S: case Art::Z:   margin = 550.0f; break;
+            case Art::Ts:               margin = 450.0f; break;
+            case Art::N: case Art::R:   margin = 450.0f; break;
+            case Art::H:                margin = 350.0f; break;
+            default: break;
+        }
+        if (margin >= 0.0f)
+            f2 = juce::jmin (f2, vowelFormants (vowel).f[1] + margin);
     }
 
     static float brightnessMult (int formantIndex, float brightness)
@@ -1155,7 +1183,7 @@ private:
         const float cg = consonantGain();
         const auto vf = vowelFormants (currentVowel);
         float locus1, locus2;
-        locusFormants (currentArt, locus1, locus2);
+        locusFormants (currentArt, currentVowel, locus1, locus2);
         const bool palatalised = currentArt == Art::Ky || currentArt == Art::Gy
                               || currentArt == Art::Ny || currentArt == Art::Hy
                               || currentArt == Art::My || currentArt == Art::Ry
