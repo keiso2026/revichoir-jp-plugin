@@ -325,9 +325,48 @@ int renderSamples (const juce::File& dir)
         }
         if (writeWav (dir.getChildFile ("engine-compare.wav"), all)) ++written;
     }
+    // 5. v1.0.1 locus check: ko-bu-na vs kyo-bu-na, FOF then PAF.
+    {
+        juce::AudioBuffer<float> all (2, (int) (7.2 * SR));
+        all.clear();
+        int writePos = 0;
+        const int engines[2] = { 0, 2 }; // FOF, PAF
+        for (int engine : engines)
+            for (int palatal = 0; palatal < 2; ++palatal)
+            {
+                P p; p.prepareToPlay (SR, 512);
+                setParam (p, P::engineParameterID, (float) engine);
+                // k=26, b=32, n=31, palatal modifier=39;
+                // vowels o=19, u=16, a=12.
+                struct Syl { int consNote; int vowelNote; int pitch; bool pal; };
+                const Syl phrase[3] = { { 26, 19, 60, palatal != 0 },
+                                        { 32, 16, 62, false },
+                                        { 31, 12, 64, false } };
+                std::vector<Ev> ev;
+                double t = 0.10;
+                for (const auto& s : phrase)
+                {
+                    if (s.pal)
+                        ev.push_back (noteOnAt (t, 39));
+                    ev.push_back (noteOnAt (t, s.consNote));
+                    ev.push_back (noteOnAt (t, s.vowelNote));
+                    ev.push_back (noteOnAt (t + 0.02, s.pitch, 0.9f));
+                    ev.push_back (noteOffAt (t + 0.42, s.pitch));
+                    t += 0.50;
+                }
+                auto buf = renderEvents (p, ev, 1.8);
+                const int n = juce::jmin (buf.getNumSamples(),
+                                          all.getNumSamples() - writePos);
+                for (int ch = 0; ch < 2; ++ch)
+                    all.copyFrom (ch, writePos, buf, ch, 0, n);
+                writePos += (int) (1.8 * SR);
+            }
+        if (writeWav (dir.getChildFile ("kobuna-vs-kyobuna.wav"), all))
+            ++written;
+    }
     std::printf ("wrote %d sample WAVs to %s\n", written,
                  dir.getFullPathName().toRawUTF8());
-    return written == 4 ? 0 : 1;
+    return written == 5 ? 0 : 1;
 }
 } // namespace
 
@@ -355,6 +394,40 @@ int main (int argc, char* argv[])
                && getParam (p, P::voicesParameterID) == 3.0f
                && getParam (p, P::presetParameterID) == 0.0f,
                "startup defaults == 001 FOF Choir");
+    }
+
+    // --- Vowel-dependent consonant locus (v1.0.1): plain "ko"
+    // must start far below palatal "kyo" so no y-glide is heard,
+    // while front-vowel loci keep their original height. ---
+    {
+        using keisoplug::Art;
+        using keisoplug::PluginDSP;
+        auto locusF2 = [] (Art art, int vowel)
+        {
+            float f1 = 0, f2 = 0;
+            PluginDSP::consonantLocus (art, vowel, f1, f2);
+            return f2;
+        };
+        // vowel: 0=a 1=i 2=u 3=e 4=o
+        check (locusF2 (Art::K, 4) < locusF2 (Art::Ky, 4) - 800.0f,
+               "ko locus F2 far below kyo locus F2");
+        check (locusF2 (Art::K, 4) <= 1500.0f
+               && locusF2 (Art::K, 2) <= 1500.0f
+               && locusF2 (Art::K, 0) <= 1600.0f,
+               "ka/ku/ko locus F2 capped for back vowels");
+        check (locusF2 (Art::K, 1) == 2300.0f
+               && locusF2 (Art::K, 3) >= 2250.0f,
+               "ki/ke locus F2 stays high");
+        check (locusF2 (Art::Ky, 4) == 2350.0f
+               && locusF2 (Art::Y, 4) == 2300.0f,
+               "kyo/yo locus F2 stays high");
+        check (locusF2 (Art::T, 4) < 1700.0f
+               && locusF2 (Art::S, 4) < 1800.0f
+               && locusF2 (Art::N, 4) < 1600.0f
+               && locusF2 (Art::R, 4) < 1600.0f
+               && locusF2 (Art::H, 4) < 1400.0f
+               && locusF2 (Art::Ts, 2) < 1600.0f,
+               "to/so/no/ro/ho/tsu locus F2 capped for back vowels");
     }
 
     // --- Vowel formant peaks, 5 vowels x 3 engines (FFT) ---
