@@ -104,6 +104,17 @@ done
 
 ## Changelog
 
+### v1.0.2
+
+- Stronger ka-row consonants: the velar burst is louder and
+  broader (mid + high band), runs longer, and is followed by
+  stronger aspiration, so ka/ko read clearly. The
+  vowel-dependent locus from v1.0.1 is unchanged.
+- Preset-modified indicator: after loading a preset, changing
+  a parameter appends " *" to the preset name; returning the
+  value or re-selecting the preset clears it. Output changes
+  do not mark the preset as modified.
+
 ### v1.0.1
 
 - Consonant formant locus now depends on the following vowel.

@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.22)
 # Deployment target MUST be set before project() (standing rule).
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
-project(ReviChoir VERSION 1.0.1)
+project(ReviChoir VERSION 1.0.2)
 include(FetchContent)
 FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.10 GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
@@ -28,7 +28,7 @@ target_link_libraries(ReviChoir PRIVATE juce::juce_audio_utils juce::juce_audio_
 # -DREVICHOIR_BUILD_TESTS=ON and run the produced console app.
 option(REVICHOIR_BUILD_TESTS "Build the DSP test harness" OFF)
 if(REVICHOIR_BUILD_TESTS)
-    juce_add_console_app(ReviChoirTest PRODUCT_NAME "ReviChoirTest" VERSION 1.0.1)
+    juce_add_console_app(ReviChoirTest PRODUCT_NAME "ReviChoirTest" VERSION 1.0.2)
     juce_generate_juce_header(ReviChoirTest)
     target_sources(ReviChoirTest PRIVATE Test/TestMain.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/ParameterSnapshot.h Source/PluginDSP.h)
     target_compile_definitions(ReviChoirTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="ReviChoir" JucePlugin_Desc="Formant-grain choir synthesizer with three classic singing-voice engines" JucePlugin_Manufacturer="keiso" JucePlugin_ManufacturerCode=0x4b656973 JucePlugin_PluginCode=0x52564348 JucePlugin_VersionString="1.0.0")
@@ -42,7 +42,7 @@ endif()
 # clipped labels (standing rule, 2026-12-07).
 option(REVICHOIR_BUILD_CAPTURE "Build the UI capture tool" OFF)
 if(REVICHOIR_BUILD_CAPTURE)
-    juce_add_console_app(ReviChoirCapture PRODUCT_NAME "ReviChoirCapture" VERSION 1.0.1)
+    juce_add_console_app(ReviChoirCapture PRODUCT_NAME "ReviChoirCapture" VERSION 1.0.2)
     juce_generate_juce_header(ReviChoirCapture)
     target_sources(ReviChoirCapture PRIVATE Tools/CaptureMain.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/ParameterSnapshot.h Source/PluginDSP.h)
     target_compile_definitions(ReviChoirCapture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="ReviChoir" JucePlugin_Desc="Formant-grain choir synthesizer with three classic singing-voice engines" JucePlugin_Manufacturer="keiso" JucePlugin_ManufacturerCode=0x4b656973 JucePlugin_PluginCode=0x52564348 JucePlugin_VersionString="1.0.0")
