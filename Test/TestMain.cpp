@@ -238,6 +238,72 @@ bool writeWav (const juce::File& file, const juce::AudioBuffer<float>& buf)
     return writer->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
 }
 
+// Three words containing hya/hyu/hyo, FOF then PAF:
+// hyakka-jiten / hyuuman / seiseki-hyou. Selector notes:
+// none=24 g=25 k=26 z=27 h=33 m=35 t=29 palatal=39
+// moraic-n=40 small-tsu=41; vowels a=12 i=14 u=16 e=17 o=19.
+juce::AudioBuffer<float> renderHyaPhrases()
+{
+    struct Syl { int consNote; int vowelNote; bool palatal;
+                 int pitch; double dur; };
+    // consNote < 0: special selector only (tsu / moraic n),
+    // vowelNote < 0: keep current vowel.
+    const std::vector<std::vector<Syl>> words = {
+        // hya-kka-ji-te-n (ji = z + i allophone)
+        { { 33, 12, true, 64, 0.32 }, { -41, -1, false, 64, 0.18 },
+          { 26, 12, false, 62, 0.32 }, { 27, 14, false, 62, 0.32 },
+          { 29, 17, false, 60, 0.32 }, { -40, -1, false, 59, 0.34 } },
+        // hyuu-ma-n (long u held on one note)
+        { { 33, 16, true, 64, 0.64 }, { 35, 12, false, 62, 0.32 },
+          { -40, -1, false, 60, 0.36 } },
+        // se-i-se-ki-hyo-u (i / u are vowel-only morae)
+        { { 28, 17, false, 64, 0.32 }, { 24, 14, false, 64, 0.32 },
+          { 28, 17, false, 62, 0.32 }, { 26, 14, false, 62, 0.32 },
+          { 33, 19, true, 60, 0.32 }, { 24, 16, false, 59, 0.40 } },
+    };
+    const double wordGap = 0.50;
+    double oneEngine = 0.10;
+    for (const auto& w : words)
+    {
+        for (const auto& s : w)
+            oneEngine += s.dur;
+        oneEngine += wordGap;
+    }
+    oneEngine += 0.30; // tail
+    juce::AudioBuffer<float> all (2, (int) std::llround (2.0 * oneEngine * SR));
+    all.clear();
+    int writePos = 0;
+    for (int engine : { 0, 2 }) // FOF, PAF
+    {
+        P p; p.prepareToPlay (SR, 512);
+        setParam (p, P::engineParameterID, (float) engine);
+        std::vector<Ev> ev;
+        double t = 0.10;
+        for (const auto& w : words)
+        {
+            for (const auto& s : w)
+            {
+                if (s.palatal)
+                    ev.push_back (noteOnAt (t, 39));
+                ev.push_back (noteOnAt (t, std::abs (s.consNote)));
+                if (s.vowelNote >= 0)
+                    ev.push_back (noteOnAt (t, s.vowelNote));
+                ev.push_back (noteOnAt (t + 0.02, s.pitch, 0.9f));
+                ev.push_back (noteOffAt (t + s.dur - 0.03, s.pitch));
+                t += s.dur;
+            }
+            t += wordGap;
+        }
+        auto buf = renderEvents (p, ev, oneEngine);
+        const int n = juce::jmin (buf.getNumSamples(),
+                                  all.getNumSamples() - writePos);
+        for (int ch = 0; ch < 2; ++ch)
+            all.copyFrom (ch, writePos, buf, ch, 0, n);
+        writePos += (int) std::llround (oneEngine * SR);
+    }
+    return all;
+}
+
 int renderSamples (const juce::File& dir)
 {
     dir.createDirectory();
@@ -364,9 +430,200 @@ int renderSamples (const juce::File& dir)
         if (writeWav (dir.getChildFile ("kobuna-vs-kyobuna.wav"), all))
             ++written;
     }
+    // 6. v1.0.2 ka-row check: ka-ki-ku-ke-ko then ko-bu-na,
+    //    FOF then PAF.
+    {
+        juce::AudioBuffer<float> all (2, (int) (10.4 * SR));
+        all.clear();
+        int writePos = 0;
+        const int engines[2] = { 0, 2 }; // FOF, PAF
+        for (int engine : engines)
+        {
+            P p; p.prepareToPlay (SR, 512);
+            setParam (p, P::engineParameterID, (float) engine);
+            // k=26, b=32, n=31; vowels a=12 i=14 u=16 e=17 o=19.
+            struct Syl { int consNote; int vowelNote; int pitch; };
+            const Syl phrase[8] = { { 26, 12, 60 }, { 26, 14, 62 },
+                                    { 26, 16, 64 }, { 26, 17, 65 },
+                                    { 26, 19, 67 }, { 26, 19, 60 },
+                                    { 32, 16, 62 }, { 31, 12, 64 } };
+            std::vector<Ev> ev;
+            double t = 0.10;
+            for (const auto& s : phrase)
+            {
+                ev.push_back (noteOnAt (t, s.consNote));
+                ev.push_back (noteOnAt (t, s.vowelNote));
+                ev.push_back (noteOnAt (t + 0.02, s.pitch, 0.9f));
+                ev.push_back (noteOffAt (t + 0.42, s.pitch));
+                t += 0.60;
+            }
+            auto buf = renderEvents (p, ev, 5.2);
+            const int n = juce::jmin (buf.getNumSamples(),
+                                      all.getNumSamples() - writePos);
+            for (int ch = 0; ch < 2; ++ch)
+                all.copyFrom (ch, writePos, buf, ch, 0, n);
+            writePos += (int) (5.2 * SR);
+        }
+        if (writeWav (dir.getChildFile ("ka-row-check.wav"), all))
+            ++written;
+    }
+    // 6b. v1.0.2 extra check: ra-ri-ru-re-ro, hya-hyu-hyo,
+    //     rya-ryu-ryo, FOF then PAF.
+    {
+        juce::AudioBuffer<float> all (2, (int) (13.2 * SR));
+        all.clear();
+        int writePos = 0;
+        const int engines[2] = { 0, 2 }; // FOF, PAF
+        for (int engine : engines)
+        {
+            P p; p.prepareToPlay (SR, 512);
+            setParam (p, P::engineParameterID, (float) engine);
+            // r=37, h=33, palatal=39; vowels a=12 i=14 u=16 e=17 o=19.
+            struct Syl { int consNote; int vowelNote; bool pal; };
+            const Syl phrase[11] = { { 37, 12, false }, { 37, 14, false },
+                                     { 37, 16, false }, { 37, 17, false },
+                                     { 37, 19, false }, { 33, 12, true },
+                                     { 33, 16, true },  { 33, 19, true },
+                                     { 37, 12, true },  { 37, 16, true },
+                                     { 37, 19, true } };
+            std::vector<Ev> ev;
+            double t = 0.10;
+            for (const auto& s : phrase)
+            {
+                if (s.pal)
+                    ev.push_back (noteOnAt (t, 39));
+                ev.push_back (noteOnAt (t, s.consNote));
+                ev.push_back (noteOnAt (t, s.vowelNote));
+                ev.push_back (noteOnAt (t + 0.02, 60, 0.9f));
+                ev.push_back (noteOffAt (t + 0.42, 60));
+                t += 0.55;
+            }
+            auto buf = renderEvents (p, ev, 6.6);
+            const int n = juce::jmin (buf.getNumSamples(),
+                                      all.getNumSamples() - writePos);
+            for (int ch = 0; ch < 2; ++ch)
+                all.copyFrom (ch, writePos, buf, ch, 0, n);
+            writePos += (int) (6.6 * SR);
+        }
+        if (writeWav (dir.getChildFile ("r-hy-ry-check.wav"), all))
+            ++written;
+    }
+    // 7/8. Syllable chart (v1.0.2 request): every gojuon row,
+    // palatal rows, voiced rows and the p-row, FOF and PAF.
+    // All through the real MIDI selector path (consonant /
+    // vowel / palatal / moraic-n selector notes + pitch 60).
+    {
+        // Selector notes: none=24 g=25 k=26 z=27 s=28 t=29 d=30
+        // n=31 b=32 h=33 p=34 m=35 y=36 r=37 w=38 palatal=39
+        // moraic-n=40; vowels a=12 i=14 u=16 e=17 o=19.
+        struct Syl { int consNote; int vowelNote; bool palatal; };
+        std::vector<Syl> chart;
+        auto row5 = [&chart] (int cons, bool pal = false)
+        {
+            for (int v : { 12, 14, 16, 17, 19 })
+                chart.push_back ({ cons, v, pal });
+        };
+        auto rowPal = [&chart] (int cons)   // ya/yu/yo columns
+        {
+            for (int v : { 12, 16, 19 })
+                chart.push_back ({ cons, v, true });
+        };
+        row5 (24);                          // a i u e o
+        for (int c : { 26, 28, 29, 31, 33, 35 }) row5 (c); // ka sa ta na ha ma
+        for (int v : { 12, 16, 19 }) chart.push_back ({ 36, v, false }); // ya yu yo
+        row5 (37);                          // ra ri ru re ro
+        chart.push_back ({ 38, 12, false }); // wa
+        chart.push_back ({ 38, 19, false }); // wo
+        chart.push_back ({ 40, 12, false }); // moraic n (special)
+        for (int c : { 26, 28, 29, 31, 33, 35, 37 }) rowPal (c); // kya sha cha nya hya mya rya
+        for (int c : { 25, 27, 30, 32 }) row5 (c);  // ga za da ba
+        row5 (34);                          // pa pi pu pe po
+        for (int c : { 25, 27, 32, 34 }) rowPal (c); // gya ja bya pya
+        const double step = 0.55;
+        const double total = 0.2 + step * (double) chart.size() + 0.4;
+        const int engines[2] = { 0, 2 }; // FOF, PAF
+        const char* names[2] = { "syllable-chart-fof.wav",
+                                 "syllable-chart-paf.wav" };
+        for (int e = 0; e < 2; ++e)
+        {
+            P p; p.prepareToPlay (SR, 512);
+            setParam (p, P::engineParameterID, (float) engines[e]);
+            std::vector<Ev> ev;
+            double t = 0.10;
+            for (const auto& s : chart)
+            {
+                if (s.palatal)
+                    ev.push_back (noteOnAt (t, 39));
+                ev.push_back (noteOnAt (t, s.consNote));
+                ev.push_back (noteOnAt (t, s.vowelNote));
+                ev.push_back (noteOnAt (t + 0.02, 60, 0.9f));
+                ev.push_back (noteOffAt (t + 0.42, 60));
+                t += step;
+            }
+            auto buf = renderEvents (p, ev, total);
+            if (writeWav (dir.getChildFile (names[e]), buf))
+                ++written;
+            std::printf ("INFO syllable chart %s: %d syllables, %.1f s\n",
+                         names[e], (int) chart.size(), total);
+        }
+    }
+    // 9. Hya phrases (listening check): hyakka-jiten,
+    //    hyuuman, seiseki-hyou -- FOF then PAF, through the
+    //    real MIDI selector path.
+    if (writeWav (dir.getChildFile ("hya-phrases.wav"),
+                  renderHyaPhrases()))
+        ++written;
     std::printf ("wrote %d sample WAVs to %s\n", written,
                  dir.getFullPathName().toRawUTF8());
-    return written == 5 ? 0 : 1;
+    return written == 10 ? 0 : 1;
+}
+
+// Renders a slice of an example MIDI file (FOF, default preset)
+// for listening checks: --render-midi in.mid out.wav bpm
+// skipBars bars beatsPerBar. Timestamps in the file are ticks;
+// the slice starts at skipBars and runs for bars bars.
+int renderMidiFile (const juce::File& in, const juce::File& out,
+                    double bpm, int skipBars, int bars, int beatsPerBar)
+{
+    juce::FileInputStream stream (in);
+    juce::MidiFile midi;
+    if (! stream.openedOk() || ! midi.readFrom (stream))
+    {
+        std::printf ("FAILED to read %s\n", in.getFullPathName().toRawUTF8());
+        return 1;
+    }
+    const int ppq = midi.getTimeFormat();
+    if (ppq <= 0)
+    {
+        std::printf ("FAILED: SMPTE time format not supported\n");
+        return 1;
+    }
+    const double secPerTick = 60.0 / bpm / (double) ppq;
+    const double startTick = (double) skipBars * beatsPerBar * ppq;
+    const double endTick = startTick + (double) bars * beatsPerBar * ppq;
+    std::vector<Ev> ev;
+    for (int t = 0; t < midi.getNumTracks(); ++t)
+    {
+        const auto* seq = midi.getTrack (t);
+        for (int i = 0; i < seq->getNumEvents(); ++i)
+        {
+            const auto& msg = seq->getEventPointer (i)->message;
+            const double tick = msg.getTimeStamp();
+            if (tick < startTick - ppq || tick >= endTick)
+                continue; // keep selector pickups just before the slice
+            if (! (msg.isNoteOn() || msg.isNoteOff()))
+                continue;
+            const double sec = juce::jmax (0.0, (tick - startTick) * secPerTick);
+            ev.push_back ({ (int) std::llround ((sec + 0.05) * SR), msg });
+        }
+    }
+    P p; p.prepareToPlay (SR, 512);
+    const double seconds = (endTick - startTick) * secPerTick + 0.6;
+    auto buf = renderEvents (p, ev, seconds);
+    const bool ok = writeWav (out, buf);
+    std::printf ("%s %s (%.1f s, %d events)\n", ok ? "wrote" : "FAILED",
+                 out.getFullPathName().toRawUTF8(), seconds, (int) ev.size());
+    return ok ? 0 : 1;
 }
 } // namespace
 
@@ -381,6 +638,26 @@ int main (int argc, char* argv[])
                 : juce::File::getCurrentWorkingDirectory().getChildFile ("samples");
             return renderSamples (dir);
         }
+    for (int i = 1; i < argc; ++i)
+        if (juce::String (argv[i]) == "--render-hya-phrases")
+        {
+            const auto dir = i + 1 < argc
+                ? juce::File (argv[i + 1])
+                : juce::File::getCurrentWorkingDirectory().getChildFile ("samples");
+            dir.createDirectory();
+            const bool ok = writeWav (dir.getChildFile ("hya-phrases.wav"),
+                                      renderHyaPhrases());
+            std::printf ("%s hya-phrases.wav\n", ok ? "wrote" : "FAILED");
+            return ok ? 0 : 1;
+        }
+    for (int i = 1; i < argc; ++i)
+        if (juce::String (argv[i]) == "--render-midi" && i + 6 < argc)
+            return renderMidiFile (juce::File (argv[i + 1]),
+                                   juce::File (argv[i + 2]),
+                                   juce::String (argv[i + 3]).getDoubleValue(),
+                                   juce::String (argv[i + 4]).getIntValue(),
+                                   juce::String (argv[i + 5]).getIntValue(),
+                                   juce::String (argv[i + 6]).getIntValue());
 
     // --- Factory preset count and defaults (SPEC 5) ---
     {
@@ -597,6 +874,91 @@ int main (int argc, char* argv[])
         if (which == 0) centroidS = centroid; else centroidSh = centroid;
     }
     check (centroidSh < centroidS, "shi noise band lower than s (allophone)");
+
+    // --- v1.0.2 extra: ra-row flap, hya palatal fricative, rya ---
+    {
+        // Flap: deep near-closure dip in the middle of the
+        // segment, then the vowel. Note at 0.10, segment 38 ms.
+        auto p = makeProc (0);
+        auto buf = renderEvents (*p,
+            { noteOnAt (0.0, 37), noteOnAt (0.0, 12), noteOnAt (0.10, 60, 0.9f) },
+            0.8);
+        const double dip = statsOf (buf, 0.112, 0.128).rms;
+        const double vowel = statsOf (buf, 0.35, 0.6).rms;
+        std::printf ("INFO ra dip rms %.4f vowel %.4f ratio %.3f\n",
+                     dip, vowel, dip / vowel);
+        check (dip < vowel * 0.45, "ra flap dip is a near-closure");
+        check (vowel > 0.05, "ra vowel follows the flap");
+        // Flap locus sits closer to the vowel than a stop's.
+        float f1 = 0, f2 = 0;
+        keisoplug::PluginDSP::consonantLocus (keisoplug::Art::R, 4, f1, f2);
+        check (f2 >= 840.0f + 400.0f && f2 <= 840.0f + 500.0f,
+               "ro locus F2 keeps a transition (not plain vowel)");
+    }
+    {
+        // hya must carry palatal friction that ha does not:
+        // compare frication-band centroid and level.
+        double centHa = 0, centHya = 0, rmsHa = 0, rmsHya = 0;
+        for (int which = 0; which < 2; ++which)
+        {
+            auto p = makeProc (0);
+            std::vector<Ev> ev { noteOnAt (0.0, 33), noteOnAt (0.0, 12) };
+            if (which == 1)
+                ev.push_back (noteOnAt (0.0, 39)); // palatal
+            ev.push_back (noteOnAt (0.10, 60, 0.9f));
+            auto buf = renderEvents (*p, ev, 0.8);
+            const double fric = statsOf (buf, 0.13, 0.20).rms;
+            auto mag = magnitudeSpectrum (monoSegment (buf, 0.12, 4096));
+            const double centroid = spectralCentroid (mag, 500.0, 12000.0);
+            std::printf ("INFO %s frication rms %.4f centroid %.0f Hz\n",
+                         which == 0 ? "ha" : "hya", fric, centroid);
+            if (which == 0) { centHa = centroid; rmsHa = fric; }
+            else { centHya = centroid; rmsHya = fric; }
+        }
+        check (rmsHya > 0.02, "hya palatal frication present");
+        check (centHya > centHa * 1.15,
+               "hya friction band higher than ha (palatal)");
+        // ...but clearly softer and lower than the s row, or
+        // hya reads as sa (user listening check).
+        check (centHya < centroidS * 0.85,
+               "hya friction centroid well below sa");
+        check (rmsHya < 0.10, "hya friction softer than sa row");
+    }
+    {
+        // rya: flap dip still present with the palatal glide.
+        auto p = makeProc (0);
+        auto buf = renderEvents (*p,
+            { noteOnAt (0.0, 37), noteOnAt (0.0, 12), noteOnAt (0.0, 39),
+              noteOnAt (0.10, 60, 0.9f) }, 0.8);
+        const double dip = statsOf (buf, 0.114, 0.134).rms;
+        const double vowel = statsOf (buf, 0.35, 0.6).rms;
+        std::printf ("INFO rya dip rms %.4f vowel %.4f ratio %.3f\n",
+                     dip, vowel, dip / vowel);
+        check (dip < vowel * 0.45, "rya flap dip is a near-closure");
+        check (vowel > 0.05, "rya vowel follows the flap");
+    }
+
+    {
+        // ru/re/ro: the tap must register before back vowels
+        // too (they read as plain u/e/o). Segment is 52 ms, so
+        // the contact sits around 0.115-0.140.
+        for (int vnote : { 16, 17, 19 }) // u e o
+        {
+            auto p = makeProc (0);
+            auto buf = renderEvents (*p,
+                { noteOnAt (0.0, 37), noteOnAt (0.0, vnote),
+                  noteOnAt (0.10, 60, 0.9f) }, 0.8);
+            const double dip = statsOf (buf, 0.118, 0.140).rms;
+            const double vowel = statsOf (buf, 0.35, 0.6).rms;
+            const double rel = statsOf (buf, 0.152, 0.182).rms;
+            std::printf ("INFO r+vowel%d dip %.4f rel %.4f vowel %.4f\n",
+                         vnote, dip, rel, vowel);
+            check (dip < vowel * 0.30,
+                   "ru/re/ro flap dip is a near-closure");
+            check (rel > vowel * 0.55,
+                   "ru/re/ro vowel onset abrupt after the tap");
+        }
+    }
 
     // --- Selector latching + romaji / allophones ---
     {
@@ -944,6 +1306,51 @@ int main (int argc, char* argv[])
         }
     }
 
+    // --- Ka-row burst/aspiration strength (v1.0.2) ---
+    {
+        // RMS over burst + aspiration + vowel onset window,
+        // same pitch/vowel/velocity for every stop.
+        auto onsetRms = [] (int consNote, int vowelNote)
+        {
+            auto p = makeProc (0);
+            std::vector<Ev> ev { noteOnAt (0.05, consNote),
+                                 noteOnAt (0.05, vowelNote),
+                                 noteOnAt (0.07, 60, 0.9f),
+                                 noteOffAt (0.70, 60) };
+            auto buf = renderEvents (*p, ev, 0.9);
+            std::printf ("INFO onset cons=%d vow=%d burst %.4f asp %.4f all %.4f\n", consNote, vowelNote, statsOf (buf, 0.12, 0.16).rms, statsOf (buf, 0.15, 0.20).rms, statsOf (buf, 0.12, 0.22).rms);
+            return statsOf (buf, 0.12, 0.16).rms;
+        };
+        const double ka = onsetRms (26, 12), ko = onsetRms (26, 19);
+        const double ga = onsetRms (25, 12);
+        const double ta = onsetRms (29, 12), pa = onsetRms (34, 12);
+        std::printf ("INFO onset rms ka %.4f ko %.4f ga %.4f ta %.4f pa %.4f\n",
+                     ka, ko, ga, ta, pa);
+        check (ka > ta * 0.90 && ka > pa * 1.20,
+               "ka burst+aspiration stronger than ta/pa onset");
+        check (ko > ta * 0.90 && ko > pa * 1.20,
+               "ko burst+aspiration stronger than ta onset");
+        check (ga > pa,
+               "ga onset stronger than pa onset");
+    }
+
+    // --- Preset-modified reference (v1.0.2, processor level) ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        const auto ref = p.getFactoryPresetReference (0);
+        check (p.currentSettingsMatchReference (ref),
+               "preset reference: startup matches 001");
+        setParam (p, P::outputParameterID, -6.0f);
+        check (p.currentSettingsMatchReference (ref),
+               "preset reference: Output change does not modify");
+        setParam (p, P::grainParameterID, 51.0f);
+        check (! p.currentSettingsMatchReference (ref),
+               "preset reference: grain change modifies");
+        setParam (p, P::grainParameterID, 50.0f);
+        check (p.currentSettingsMatchReference (ref),
+               "preset reference: returning value clears");
+    }
+
     // --- Editor sequence tests (through the editor paths) ---
     {
         P p; p.prepareToPlay (SR, 512);
@@ -980,6 +1387,7 @@ int main (int argc, char* argv[])
             p.processBlock (buf, midi);
             check (std::abs (getParam (p, P::grainParameterID) - 40.0f) < 0.01f,
                    "editor: menu selection applies 003");
+            editor->refreshPresetSelectionDisplay(); // timer tick after apply
             check (editor->getDisplayedPresetText() == "003: Cathedral Choir",
                    "editor: preset display shows numbered name");
             setParam (p, P::grainParameterID, 11.0f);
@@ -988,6 +1396,22 @@ int main (int argc, char* argv[])
             p.processBlock (buf, midi);
             check (std::abs (getParam (p, P::grainParameterID) - 40.0f) < 0.01f,
                    "editor: re-selecting same preset restores its values");
+            // Preset-modified asterisk (v1.0.2).
+            editor->refreshPresetSelectionDisplay();
+            check (editor->getDisplayedPresetText() == "003: Cathedral Choir",
+                   "editor: no asterisk right after preset apply");
+            setParam (p, P::outputParameterID, -6.0f);
+            editor->refreshPresetSelectionDisplay();
+            check (editor->getDisplayedPresetText() == "003: Cathedral Choir",
+                   "editor: Output change adds no asterisk");
+            setParam (p, P::grainParameterID, 41.0f);
+            editor->refreshPresetSelectionDisplay();
+            check (editor->getDisplayedPresetText() == "003: Cathedral Choir *",
+                   "editor: parameter edit adds asterisk");
+            setParam (p, P::grainParameterID, 40.0f);
+            editor->refreshPresetSelectionDisplay();
+            check (editor->getDisplayedPresetText() == "003: Cathedral Choir",
+                   "editor: returning value clears asterisk");
             // A/B: edit in A, switch to B, back to A: edit survives.
             setParam (p, P::grainParameterID, 23.0f);
             p.setActiveABSlot (1);
