@@ -51,6 +51,19 @@ public:
     // factory preset must re-apply it (template pattern; the editor
     // half is a plain button trigger + the editor's own PopupMenu).
     void requestPresetReapply (int index) { pendingPresetReapply.store (index); }
+    // Preset-modified indicator (v1.0.2, shared template /
+    // ReviModal pattern): the editor appends " *" to the preset
+    // name while the current settings differ from the loaded
+    // preset. The reference getters return the values that
+    // preset sets (Output and the preset selector are never
+    // part of a reference), and currentSettingsMatchReference()
+    // compares live parameters against such a reference in
+    // normalised (0..1) space with a small tolerance.
+    // Message-thread / editor use only.
+    keisoplug::ParameterSnapshot getFactoryPresetReference (int index) const;
+    bool getUserPresetReference (const juce::String& name,
+                                 keisoplug::ParameterSnapshot& outReference) const;
+    bool currentSettingsMatchReference (const keisoplug::ParameterSnapshot& reference) const;
     // Applies a program change recorded by processBlock. Called on
     // the message thread via AsyncUpdater; public for the tests.
     void applyPendingProgramChange();

@@ -309,8 +309,11 @@ void ReviChoirAudioProcessorEditor::timerCallback()
         userPresetNames = audioProcessor.getUserPresetNames();
         refreshPresetSelectionDisplay();
     }
-    else if (currentUserPresetName.isEmpty())
+    else
     {
+        // Every tick, so knob edits / A/B switches / automation
+        // update the preset-modified asterisk for factory and
+        // user presets alike (reference is cached).
         refreshPresetSelectionDisplay();
     }
 }
@@ -382,6 +385,7 @@ void ReviChoirAudioProcessorEditor::rebuildPresetMenu()
     // (the trigger button holds no item list), so rebuilding
     // just refreshes the names and the display.
     userPresetNames = audioProcessor.getUserPresetNames();
+    presetReferenceValid = false;   // a save may have replaced the file
     refreshPresetSelectionDisplay();
 }
 
@@ -389,14 +393,42 @@ void ReviChoirAudioProcessorEditor::refreshPresetSelectionDisplay()
 {
     displayedPresetId = currentPresetMenuId();
     juce::String text;
-    if (displayedPresetId >= userPresetIdBase
-        && displayedPresetId < userPresetIdBase + userPresetNames.size())
+    const bool isUserPreset = displayedPresetId >= userPresetIdBase
+        && displayedPresetId < userPresetIdBase + userPresetNames.size();
+    if (isUserPreset)
         text = numberedUserPresetName (displayedPresetId - userPresetIdBase,
                                        userPresetNames[displayedPresetId - userPresetIdBase],
                                        factoryPresetNames.size());
     else if (displayedPresetId >= 1 && displayedPresetId <= factoryPresetNames.size())
         text = factoryPresetNames[displayedPresetId - 1];
-    presetBox.setDisplayedText (text);
+    // Modified asterisk (v1.0.2): compare the live settings
+    // against the displayed preset's reference values. The
+    // reference is reloaded only when the displayed preset
+    // changes; the comparison runs every timer tick, so
+    // returning a knob to its preset value clears it again.
+    if (! presetReferenceValid || presetReferenceId != displayedPresetId
+        || presetReferenceUserName != currentUserPresetName)
+    {
+        presetReferenceId = displayedPresetId;
+        presetReferenceUserName = currentUserPresetName;
+        if (isUserPreset)
+            presetReferenceValid = audioProcessor.getUserPresetReference (
+                currentUserPresetName, presetReference);
+        else if (displayedPresetId >= 1
+                 && displayedPresetId <= factoryPresetNames.size())
+        {
+            presetReference = audioProcessor.getFactoryPresetReference (
+                displayedPresetId - 1);
+            presetReferenceValid = true;
+        }
+        else
+            presetReferenceValid = false;
+    }
+    if (text.isNotEmpty() && presetReferenceValid
+        && ! audioProcessor.currentSettingsMatchReference (presetReference))
+        text += " *";
+    if (presetBox.getDisplayedText() != text)
+        presetBox.setDisplayedText (text);
 }
 
 void ReviChoirAudioProcessorEditor::applyPresetMenuChoice (int id)
@@ -425,6 +457,7 @@ void ReviChoirAudioProcessorEditor::applyPresetMenuChoice (int id)
         const auto name = userPresetNames[id - userPresetIdBase];
         if (audioProcessor.loadUserPreset (name))
             currentUserPresetName = name;
+        presetReferenceValid = false;
         refreshPresetSelectionDisplay();
         return;
     }

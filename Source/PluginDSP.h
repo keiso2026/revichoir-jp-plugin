@@ -416,15 +416,30 @@ public:
                             / (float) juce::jmax (1, aspirationTotal);
             gainTargets.noiseForm = breathNoiseLevel()
                                     + (aspirationStart - breathNoiseLevel()) * t;
+            if (currentArt == Art::R)
+                gainTargets.mid *= std::pow (0.1f, 1.0f
+                    / (float) juce::jmax (1, aspirationTotal));
         }
         float flapDip = 1.0f;
         if (stage == Stage::GlideSeg && (currentArt == Art::R || currentArt == Art::Ry))
         {
+            // Japanese r is a brief tongue-tip tap: a near-closure
+            // with a flat contact, not a smooth shallow swell. The
+            // old sin^2 dip (min 0.25) read as an l/w-like glide,
+            // so use a trapezoid contact (min 0.08) instead.
             const float p = 1.0f - (float) stageSamplesLeft
                                    / (float) juce::jmax (1, stageTotalSamples);
-            const float s = std::sin (juce::MathConstants<float>::pi
-                                      * juce::jlimit (0.0f, 1.0f, p));
-            flapDip = 1.0f - 0.75f * s * s;
+            // Before u/e/o, deepen the contact and widen the
+            // flat part: the same dip that reads as a tap in
+            // ra/ri disappears into a back vowel.
+            const bool backR = currentArt == Art::R && currentVowel >= 2;
+            const float edge = backR ? 0.22f : 0.30f;
+            const float depth = backR ? 0.97f : 0.92f;
+            const float in  = juce::jlimit (0.0f, 1.0f, p / edge);
+            const float out = juce::jlimit (0.0f, 1.0f, (1.0f - p) / edge);
+            const float contact = std::min (in, out);
+            const float s = contact * contact * (3.0f - 2.0f * contact);
+            flapDip = 1.0f - depth * s;
         }
 
         // Global envelope for the noise bus (attack 5 ms, release 35 ms).
@@ -737,7 +752,14 @@ private:
             case Art::T: case Art::D:   margin = 500.0f; break;
             case Art::S: case Art::Z:   margin = 550.0f; break;
             case Art::Ts:               margin = 450.0f; break;
-            case Art::N: case Art::R:   margin = 450.0f; break;
+            case Art::N:                margin = 450.0f; break;
+            // The flap's F2 locus sits closer to the vowel than a
+            // stop's. +280 before a/i (ra/ri read well), but
+            // before u/e/o that left too little transition and
+            // ru/re/ro read as plain vowels, so restore +450
+            // there (ro 1120->1290, ru 1150->1320 Hz).
+            case Art::R:
+                margin = vowel >= 2 ? 450.0f : 280.0f; break;
             case Art::H:                margin = 350.0f; break;
             default: break;
         }
@@ -1125,8 +1147,13 @@ private:
                 enterStage (Stage::Closure, 0.070f * timeScale);
                 break;
             case Art::S: case Art::Sh: case Art::Z: case Art::J:
-            case Art::H: case Art::F: case Art::Hy:
+            case Art::H: case Art::F:
                 enterStage (Stage::Frication, 0.115f * timeScale);
+                break;
+            case Art::Hy:
+                // Palatal fricative [c]: a little longer than h
+                // so the palatal colour has time to register.
+                enterStage (Stage::Frication, 0.125f * timeScale);
                 break;
             case Art::N: case Art::M: case Art::Ny: case Art::My:
                 enterStage (Stage::NasalMurmur, 0.075f * timeScale);
@@ -1134,8 +1161,17 @@ private:
             case Art::Y: case Art::W:
                 enterStage (Stage::GlideSeg, 0.060f * timeScale);
                 break;
-            case Art::R: case Art::Ry:
-                enterStage (Stage::GlideSeg, 0.030f * timeScale);
+            case Art::R:
+                // Before u/e/o the tap needs more time to register
+                // (ru/re/ro read as plain vowels at 38 ms).
+                enterStage (Stage::GlideSeg,
+                            (currentVowel >= 2 ? 0.052f : 0.038f)
+                                * timeScale);
+                break;
+            case Art::Ry:
+                // Tap plus palatal transition needs a touch more
+                // time than the plain flap.
+                enterStage (Stage::GlideSeg, 0.048f * timeScale);
                 break;
             default:
                 enterStage (Stage::Vowel, 0.0f);
@@ -1151,6 +1187,12 @@ private:
             case Stage::Closure:
                 if (currentArt == Art::Ch || currentArt == Art::Ts)
                     enterStage (Stage::FricationBurst, 0.055f * timeScale);
+                else if (currentArt == Art::K || currentArt == Art::G
+                         || currentArt == Art::Ky || currentArt == Art::Gy)
+                    // Velar burst runs longer (v1.0.2): the release
+                    // + aspiration is what makes ka/ko read as a
+                    // ka-row syllable.
+                    enterStage (Stage::Burst, 0.030f * timeScale);
                 else
                     enterStage (Stage::Burst, 0.022f * timeScale);
                 break;
@@ -1216,8 +1258,18 @@ private:
                 const float amp = (voicedStop ? 0.45f : 0.85f) * cg;
                 switch (currentArt)
                 {
-                    case Art::K: case Art::G: case Art::Ky: case Art::Gy:
-                        gainTargets.mid = amp; break;
+                    case Art::K: case Art::Ky:
+                        // v1.0.2: velar burst was mid-band only at
+                        // the same level as t/p and decayed fast,
+                        // so ka/ko sounded weak. Stronger mid
+                        // crack plus a high component.
+                        gainTargets.mid = 1.60f * cg;
+                        gainTargets.hp = 0.80f * cg;
+                        break;
+                    case Art::G: case Art::Gy:
+                        gainTargets.mid = 0.95f * cg;
+                        gainTargets.hp = 0.40f * cg;
+                        break;
                     case Art::T: case Art::D:
                         gainTargets.hp = amp; break;
                     case Art::P: case Art::B: case Art::Py: case Art::By:
@@ -1251,10 +1303,30 @@ private:
                         setFormantCurrent (locus1, locus2, vf);
                         formantTarget[0] = locus1; formantTarget[1] = locus2;
                         break;
-                    case Art::H: case Art::Hy:
+                    case Art::H:
                         gainTargets.noiseForm = 0.85f * cg;
                         setFormantTarget (vf);
                         formantTau = 0.010f;
+                        break;
+                    case Art::Hy:
+                        // [c] is a true palatal fricative, not h
+                        // plus a vowel: the old code shared the H
+                        // branch, so the palatal locus was never
+                        // used and hya read as ha. Start the noise
+                        // formants at the palatal locus, sweep to
+                        // the vowel, and add the palatal friction
+                        // band (softer than sh).
+                        // But [c] is softer and lower than s: at
+                        // sh 0.65 + hp 0.30 hya read as sa-row.
+                        // Keep the formant-coloured noise (swept
+                        // from the palatal locus) as the body and
+                        // only a little friction band on top.
+                        gainTargets.noiseForm = 0.95f * cg;
+                        gainTargets.sh = 0.22f * cg;
+                        gainTargets.hp = 0.05f * cg;
+                        setFormantCurrent (locus1, locus2, vf);
+                        setFormantTarget (vf);
+                        formantTau = 0.022f;
                         break;
                     case Art::F:
                         gainTargets.mid = 0.55f * cg; gainTargets.hp = 0.25f * cg; break;
@@ -1292,9 +1364,30 @@ private:
                                     || currentArt == Art::Py;
                 if (afterStop)
                 {
-                    aspirationStart = 0.25f * cg;
+                    // Velars get stronger, longer aspiration
+                    // (v1.0.2); other stops keep the v1.0.1 values.
+                    const bool velar = currentArt == Art::K
+                                    || currentArt == Art::Ky;
+                    aspirationStart = (velar ? 0.60f : 0.25f) * cg;
                     gainTargets.noiseForm = aspirationStart;
-                    aspirationTotal = aspirationSamplesLeft = (int) (0.030 * sampleRate);
+                    aspirationTotal = aspirationSamplesLeft =
+                        (int) ((velar ? 0.045 : 0.030) * sampleRate);
+                }
+                else if (currentArt == Art::R || currentArt == Art::Ry)
+                {
+                    // Small release noise as the tongue tip leaves
+                    // the ridge; without it the tap has no edge.
+                    // Before u/e/o it needs to be stronger and
+                    // longer, plus a mid-band tick, or ru/re/ro
+                    // read as plain vowels.
+                    const bool backR = currentArt == Art::R
+                                       && currentVowel >= 2;
+                    aspirationStart = (backR ? 0.38f : 0.20f) * cg;
+                    gainTargets.noiseForm = aspirationStart;
+                    if (backR)
+                        gainTargets.mid = 0.30f * cg;
+                    aspirationTotal = aspirationSamplesLeft =
+                        (int) ((backR ? 0.030 : 0.022) * sampleRate);
                 }
                 break;
             }

@@ -81,6 +81,13 @@ public:
     void openPresetMenu();
     void handlePresetMenuResult (int result);
     int getPresetMenuOpenCount() const noexcept { return presetMenuOpenCount; }
+    // Refreshes the preset trigger text, including the
+    // "modified" asterisk (v1.0.2): while the current settings
+    // differ from the loaded preset, the name is shown with
+    // " *" appended. Called by the editor timer (knob edits,
+    // A/B switches, host automation all track) and public so
+    // the headless tests can drive the exact display path.
+    void refreshPresetSelectionDisplay();
     juce::String getDisplayedPresetText() const { return presetBox.getDisplayedText(); }
     using PresetMenuPresenter = std::function<void (juce::PopupMenu, std::function<void (int)>)>;
     void setPresetMenuPresenter (PresetMenuPresenter presenter) { presetMenuPresenter = std::move (presenter); }
@@ -92,7 +99,6 @@ private:
     void refreshSelectionButtons();
     int currentPresetMenuId();
     void rebuildPresetMenu();
-    void refreshPresetSelectionDisplay();
     void saveUserPresetFlow();
     void deleteUserPresetFlow();
     void updateABButtons();
@@ -109,6 +115,12 @@ private:
     juce::StringArray factoryPresetNames; // read from the preset parameter
     juce::String currentUserPresetName;
     int seenPresetDisplayVersion = 0;
+    // Preset-modified asterisk reference (v1.0.2), reloaded
+    // only when the displayed preset changes.
+    keisoplug::ParameterSnapshot presetReference;
+    bool presetReferenceValid = false;
+    int presetReferenceId = 0;
+    juce::String presetReferenceUserName;
 
     // Engine + syllable selection.
     std::array<juce::TextButton, 3> engineButtons;

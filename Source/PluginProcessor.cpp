@@ -237,50 +237,93 @@ void ReviChoirAudioProcessor::applyPresetIfChanged()
     applyFactoryPreset (p);
 }
 
+namespace
+{
+// Factory preset values in snapIDs order (SPEC section 5: every
+// preset sets ALL fifteen sound parameters, Engine included;
+// Output and the selected syllable are never touched). One
+// table feeds both applyFactoryPreset() and the preset-modified
+// reference, so the " *" indicator can never disagree with
+// what applying the preset does.
+struct FactoryPresetValues
+{
+    float engine, formant, bandwidth, grain, brightness, breath,
+          consLevel, consTime, glide, voices, detune, width,
+          vibRate, vibDepth, velSens;
+};
+//        eng form  bw grain bright breath consL consT glide voi det width vibR  vibD velS
+const FactoryPresetValues factoryPresets[14] = {
+    { 0,   0, 100, 50, 50, 20,  0, 100, 60, 3, 12, 60, 5.5f, 25, 70 }, // 001 FOF Choir (default)
+    { 0,  10,  90, 55, 60, 15,  0, 100, 80, 1,  0, 20, 5.8f, 45, 80 }, // 002 Soprano Solo
+    { 0,  -5, 110, 40, 45, 35, -2, 110, 90, 4, 18, 90, 5.2f, 30, 60 }, // 003 Cathedral Choir
+    { 1,   0, 100, 50, 50, 15,  0, 100, 60, 3, 12, 60, 5.5f, 25, 70 }, // 004 VOSIM Choir
+    { 1,  -5,  80, 65, 55,  5, -6,  90, 40, 2,  6, 40, 5.5f, 10, 60 }, // 005 VOSIM Organ Voice
+    { 2,   0, 100, 50, 55, 20,  0, 100, 60, 3, 12, 60, 5.5f, 25, 70 }, // 006 PAF Choir
+    { 2,   8,  90, 60, 65, 12,  0, 100, 70, 1,  0, 20, 5.8f, 40, 80 }, // 007 PAF Solo
+    { 0,  35, 100, 55, 65, 25,  2, 100, 50, 3, 14, 60, 6.0f, 30, 70 }, // 008 Child Choir
+    { 0, -30, 110, 45, 35, 12, -2, 110, 80, 3, 10, 55, 5.0f, 20, 70 }, // 009 Deep Choir
+    { 0,   5, 120, 35, 40, 85, -4, 110, 70, 3, 12, 70, 5.5f, 15, 60 }, // 010 Whisper Choir
+    { 0,  12,  90, 80, 90, 18,  2,  95, 50, 3, 12, 65, 5.6f, 25, 75 }, // 011 Bright Choir
+    { 0, -12, 150, 30, 20, 15, -3, 110, 80, 4, 14, 70, 5.2f, 25, 65 }, // 012 Dark Choir
+    { 0,   0, 100, 50, 55, 20,  0, 100, 70, 4, 20, 75, 6.2f, 70, 70 }, // 013 Vibrato Choir
+    { 0,   0,  50, 100, 70, 25, -6,  90, 30, 2, 24, 80, 4.5f, 35, 60 }, // 014 Grain Texture
+};
+} // namespace
+
 void ReviChoirAudioProcessor::applyFactoryPreset (int index)
 {
-    // SPEC section 5: every factory preset sets ALL fifteen sound
-    // parameters (Engine included) every time. Output and the
-    // selected syllable are never touched.
-    struct P
+    const auto& pr = factoryPresets[juce::jlimit (0, 13, index)];
+    const float values[15] = { pr.engine, pr.formant, pr.bandwidth,
+        pr.grain, pr.brightness, pr.breath, pr.consLevel, pr.consTime,
+        pr.glide, pr.voices, pr.detune, pr.width, pr.vibRate,
+        pr.vibDepth, pr.velSens };
+    for (int i = 0; i < 15; ++i)
+        setParameterValue (snapIDs[i], values[i]);
+}
+
+keisoplug::ParameterSnapshot
+ReviChoirAudioProcessor::getFactoryPresetReference (int index) const
+{
+    keisoplug::ParameterSnapshot s;
+    s.initialised = true;
+    const auto& pr = factoryPresets[juce::jlimit (0, 13, index)];
+    const float values[15] = { pr.engine, pr.formant, pr.bandwidth,
+        pr.grain, pr.brightness, pr.breath, pr.consLevel, pr.consTime,
+        pr.glide, pr.voices, pr.detune, pr.width, pr.vibRate,
+        pr.vibDepth, pr.velSens };
+    for (int i = 0; i < 15; ++i)
+        s.values[snapIDs[i]] = values[i];
+    return s;
+}
+
+bool ReviChoirAudioProcessor::getUserPresetReference (
+    const juce::String& name,
+    keisoplug::ParameterSnapshot& outReference) const
+{
+    return keisoplug::loadUserPreset (name, outReference);
+}
+
+bool ReviChoirAudioProcessor::currentSettingsMatchReference (
+    const keisoplug::ParameterSnapshot& reference) const
+{
+    if (! reference.initialised)
+        return true;
+    for (const auto& [id, value] : reference.values)
     {
-        float engine, formant, bandwidth, grain, brightness, breath,
-              consLevel, consTime, glide, voices, detune, width,
-              vibRate, vibDepth, velSens;
-    };
-    //        eng form  bw grain bright breath consL consT glide voi det width vibR  vibD velS
-    static const P presets[14] = {
-        { 0,   0, 100, 50, 50, 20,  0, 100, 60, 3, 12, 60, 5.5f, 25, 70 }, // 001 FOF Choir (default)
-        { 0,  10,  90, 55, 60, 15,  0, 100, 80, 1,  0, 20, 5.8f, 45, 80 }, // 002 Soprano Solo
-        { 0,  -5, 110, 40, 45, 35, -2, 110, 90, 4, 18, 90, 5.2f, 30, 60 }, // 003 Cathedral Choir
-        { 1,   0, 100, 50, 50, 15,  0, 100, 60, 3, 12, 60, 5.5f, 25, 70 }, // 004 VOSIM Choir
-        { 1,  -5,  80, 65, 55,  5, -6,  90, 40, 2,  6, 40, 5.5f, 10, 60 }, // 005 VOSIM Organ Voice
-        { 2,   0, 100, 50, 55, 20,  0, 100, 60, 3, 12, 60, 5.5f, 25, 70 }, // 006 PAF Choir
-        { 2,   8,  90, 60, 65, 12,  0, 100, 70, 1,  0, 20, 5.8f, 40, 80 }, // 007 PAF Solo
-        { 0,  35, 100, 55, 65, 25,  2, 100, 50, 3, 14, 60, 6.0f, 30, 70 }, // 008 Child Choir
-        { 0, -30, 110, 45, 35, 12, -2, 110, 80, 3, 10, 55, 5.0f, 20, 70 }, // 009 Deep Choir
-        { 0,   5, 120, 35, 40, 85, -4, 110, 70, 3, 12, 70, 5.5f, 15, 60 }, // 010 Whisper Choir
-        { 0,  12,  90, 80, 90, 18,  2,  95, 50, 3, 12, 65, 5.6f, 25, 75 }, // 011 Bright Choir
-        { 0, -12, 150, 30, 20, 15, -3, 110, 80, 4, 14, 70, 5.2f, 25, 65 }, // 012 Dark Choir
-        { 0,   0, 100, 50, 55, 20,  0, 100, 70, 4, 20, 75, 6.2f, 70, 70 }, // 013 Vibrato Choir
-        { 0,   0,  50, 100, 70, 25, -6,  90, 30, 2, 24, 80, 4.5f, 35, 60 }, // 014 Grain Texture
-    };
-    const auto& pr = presets[juce::jlimit (0, 13, index)];
-    setParameterValue (engineParameterID, pr.engine);
-    setParameterValue (formantParameterID, pr.formant);
-    setParameterValue (bandwidthParameterID, pr.bandwidth);
-    setParameterValue (grainParameterID, pr.grain);
-    setParameterValue (brightnessParameterID, pr.brightness);
-    setParameterValue (breathParameterID, pr.breath);
-    setParameterValue (consonantLevelParameterID, pr.consLevel);
-    setParameterValue (consonantTimeParameterID, pr.consTime);
-    setParameterValue (glideParameterID, pr.glide);
-    setParameterValue (voicesParameterID, pr.voices);
-    setParameterValue (detuneParameterID, pr.detune);
-    setParameterValue (widthParameterID, pr.width);
-    setParameterValue (vibratoRateParameterID, pr.vibRate);
-    setParameterValue (vibratoDepthParameterID, pr.vibDepth);
-    setParameterValue (velSensParameterID, pr.velSens);
+        // Output and the preset selector are outside presets, so
+        // changing them alone never marks a preset as modified.
+        if (id == outputParameterID || id == presetParameterID)
+            continue;
+        auto* param = apvts.getParameter (id);
+        if (param == nullptr)
+            continue;
+        // Normalised space: one tolerance covers every range;
+        // 1e-4 is far below the smallest parameter step yet far
+        // above float round-trip error through state restore.
+        if (std::abs (param->getValue() - param->convertTo0to1 (value)) > 1.0e-4f)
+            return false;
+    }
+    return true;
 }
 
 // MIDI program change -> preset (SPEC 3.1). processBlock (audio
