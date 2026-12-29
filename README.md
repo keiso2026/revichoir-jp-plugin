@@ -104,6 +104,14 @@ done
 
 ## Changelog
 
+### v1.0.1
+
+- Consonant formant locus now depends on the following vowel.
+  Before back vowels (a/u/o) the plain-consonant F2 locus is
+  capped near the vowel's own F2, so "ko" no longer sweeps down
+  from a palatal-height locus and is not heard as "kyo".
+  Palatal articulations keep their high locus.
+
 ### v1.0.0
 
 - First release. Three formant-grain engines (FOF / VOSIM / PAF),
