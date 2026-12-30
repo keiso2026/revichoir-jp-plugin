@@ -438,8 +438,11 @@ public:
                             / (float) juce::jmax (1, aspirationTotal);
             gainTargets.noiseForm = breathNoiseLevel()
                                     + (aspirationStart - breathNoiseLevel()) * t;
-            if (currentArt == Art::R)
+            if (currentArt == Art::R || currentArt == Art::Ry)
+            {
                 gainTargets.mid *= aspirationMidDecay;
+                gainTargets.hp *= aspirationMidDecay;
+            }
         }
         float flapDip = 1.0f;
         if (stage == Stage::GlideSeg && (currentArt == Art::R || currentArt == Art::Ry))
@@ -454,8 +457,13 @@ public:
             // flat part: the same dip that reads as a tap in
             // ra/ri disappears into a back vowel.
             const bool backR = currentArt == Art::R && currentVowel >= 2;
-            const float edge = backR ? 0.22f : 0.30f;
-            const float depth = backR ? 0.97f : 0.92f;
+            // v1.0.5: narrower edges (longer flat contact) and a
+            // deeper floor. The Gemini blind check heard the old
+            // dip as a voiced stop or nothing at all; a tap needs
+            // a clearly bounded near-silence, but the release
+            // noise below keeps it from reading as a stop.
+            const float edge = backR ? 0.18f : 0.24f;
+            const float depth = backR ? 0.98f : 0.96f;
             const float in  = juce::jlimit (0.0f, 1.0f, p / edge);
             const float out = juce::jlimit (0.0f, 1.0f, (1.0f - p) / edge);
             const float contact = std::min (in, out);
@@ -465,9 +473,13 @@ public:
 
         // Global envelope for the noise bus (attack 5 ms, release 35 ms).
         const float envTarget = (heldCount > 0 && stage != Stage::TsuSilence) ? 1.0f : 0.0f;
+        // v1.0.5: the small-tsu cut must read as true silence, so
+        // the noise envelope falls at attack speed there instead
+        // of the 35 ms release tail.
         globalEnv += (envTarget - globalEnv)
                      * (envTarget > globalEnv ? coeffEnvAttack
-                                              : coeffEnvRelease);
+                        : stage == Stage::TsuSilence ? coeffEnvAttack
+                                                     : coeffEnvRelease);
 
         // Formant trajectory slew (coefficient cached by tau).
         if (formantTau != cachedFormantTau)
@@ -827,7 +839,8 @@ private:
             // ru/re/ro read as plain vowels, so restore +450
             // there (ro 1120->1290, ru 1150->1320 Hz).
             case Art::R:
-                margin = vowel >= 2 ? 450.0f : 280.0f; break;
+                margin = vowel >= 2 ? 450.0f : 280.0f;
+                break;
             case Art::H:                margin = 350.0f; break;
             default: break;
         }
@@ -1188,7 +1201,13 @@ private:
         if (special == Special::SmallTsu)
         {
             currentArt = Art::SmallTsu;
-            enterStage (Stage::TsuSilence, 0.12f);
+            // v1.0.5: a touch longer and scaled by Consonant
+            // Time like every other consonant segment (the old
+            // fixed 120 ms did not register as a mora of
+            // silence in the Gemini blind check).
+            const float timeScale = juce::jlimit (
+                0.5f, 2.0f, params.consonantTimePct * 0.01f);
+            enterStage (Stage::TsuSilence, 0.14f * timeScale);
             return;
         }
         if (special == Special::MoraicN)
@@ -1237,14 +1256,17 @@ private:
             case Art::R:
                 // Before u/e/o the tap needs more time to register
                 // (ru/re/ro read as plain vowels at 38 ms).
+                // v1.0.5: slightly shorter overall -- a real tap
+                // contact is brief; the longer segment smeared
+                // into a glide/stop percept.
                 enterStage (Stage::GlideSeg,
-                            (currentVowel >= 2 ? 0.052f : 0.038f)
+                            (currentVowel >= 2 ? 0.046f : 0.034f)
                                 * timeScale);
                 break;
             case Art::Ry:
                 // Tap plus palatal transition needs a touch more
                 // time than the plain flap.
-                enterStage (Stage::GlideSeg, 0.048f * timeScale);
+                enterStage (Stage::GlideSeg, 0.044f * timeScale);
                 break;
             default:
                 enterStage (Stage::Vowel, 0.0f);
@@ -1421,6 +1443,17 @@ private:
                 setFormantCurrent (locus1, locus2, vf);
                 setFormantTarget (vf);
                 formantTau = juce::jmax (0.008f, durationSec / 3.0f);
+                if (currentArt == Art::R || currentArt == Art::Ry)
+                {
+                    // v1.0.5: F3 dip. A tongue-tip tap pulls F3
+                    // down sharply at contact and lets it spring
+                    // back into the vowel; without it the segment
+                    // is just an amplitude dip and reads as a
+                    // stop or a glide. Start F3 low and quiet,
+                    // target stays the vowel value set above.
+                    formantFreq[2] = juce::jmin (vf.f[2], 1700.0f);
+                    formantGain[2] = vf.g[2] * 0.55f;
+                }
                 break;
             case Stage::Vowel:
             {
@@ -1457,12 +1490,15 @@ private:
                     // read as plain vowels.
                     const bool backR = currentArt == Art::R
                                        && currentVowel >= 2;
-                    aspirationStart = (backR ? 0.38f : 0.20f) * cg;
+                    // v1.0.5: stronger release for every r (the
+                    // front-vowel rows had none of the mid tick
+                    // and vanished word-initially).
+                    aspirationStart = (backR ? 0.42f : 0.30f) * cg;
+                    gainTargets.mid = (backR ? 0.30f : 0.18f) * cg;
+                    const double aspSec = backR ? 0.032 : 0.026;
                     gainTargets.noiseForm = aspirationStart;
-                    if (backR)
-                        gainTargets.mid = 0.30f * cg;
                     aspirationTotal = aspirationSamplesLeft =
-                        (int) ((backR ? 0.030 : 0.022) * sampleRate);
+                        (int) (aspSec * sampleRate);
                     aspirationMidDecay = std::pow (0.1f, 1.0f
                         / (float) juce::jmax (1, aspirationTotal));
                 }
@@ -1489,10 +1525,44 @@ private:
                 break;
             case Stage::TsuSilence:
                 gainTargets.gate = 0.0f;
+                // v1.0.5: cut faster than the smoothing tails so
+                // the gap is heard as silence, and arm a stronger
+                // attack on the following consonant (a geminate
+                // release is tenser than a plain one).
+                gains.gate *= 0.2f;
+                globalEnv *= 0.3f;
+                tsuBoostPending = true;
                 break;
             case Stage::Release:
             case Stage::Idle:
                 break;
+        }
+        if (tsuBoostPending && newStage != Stage::TsuSilence
+            && newStage != Stage::Closure)
+        {
+            if (newStage == Stage::Burst
+                || newStage == Stage::FricationBurst
+                || newStage == Stage::Frication)
+            {
+                gainTargets.hp *= 1.35f;
+                gainTargets.sh *= 1.35f;
+                gainTargets.mid *= 1.35f;
+                gainTargets.low *= 1.35f;
+                gainTargets.noiseForm *= 1.35f;
+                // Keep pending so the vowel-stage aspiration
+                // after a stop is boosted too.
+                if (newStage == Stage::Frication)
+                    tsuBoostPending = false;
+            }
+            else if (newStage == Stage::Vowel
+                     && aspirationSamplesLeft > 0)
+            {
+                aspirationStart *= 1.3f;
+                gainTargets.noiseForm = aspirationStart;
+                tsuBoostPending = false;
+            }
+            else
+                tsuBoostPending = false;
         }
     }
 
@@ -1554,6 +1624,7 @@ private:
     int aspirationTotal = 1;
     float aspirationStart = 0.0f;
     float aspirationMidDecay = 1.0f;
+    bool tsuBoostPending = false; // geminate attack boost (v1.0.5)
 
     Gains gains, gainTargets;
     float globalEnv = 0.0f;
