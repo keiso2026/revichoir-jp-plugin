@@ -1,4 +1,6 @@
-# ReviChoir 進捗メモ
+# ReviChoir JP 進捗メモ
+
+（v1.0.3までは ReviChoir。以下の履歴記述は当時の名前のまま）
 
 ## 現在地（2026-12-29）
 
@@ -265,3 +267,43 @@
   22／28／27を順にスイープ、8.9秒）。
 - パラメーターID・順序・保存値・プリセット内容は不変。
   GitHub反映とMacビルドはご主人様の別途指示待ち。
+
+## 保留メモ（2026-12-30）
+- ご主人様の指示: v1.0.3ビルド完了後、英語版（ReviChoir EN）に合わせる形で日本語版の名称を「ReviChoir JP」に変更する。表示名・GUIタイトル・ユーザープリセットフォルダ等の扱いは改名ルールに従い、プラグインコード・バンドルID・パラメーターID・保存形式は維持。リポジトリ名・成果物名の変更要否は改名時に確認。
+
+## v1.0.4 改名（2026-12-30、ローカル実装・Macビルド未実施）
+
+- ご主人様の指示で、英語版 ReviChoir EN に合わせ日本語版を
+  「ReviChoir JP」に改名。表示名・GUIタイトルは ReviChoir JP
+  （CMakeの PLUGIN_NAME）、バンドルファイル名は空白なしの
+  ReviChoirJP.vst3／ReviChoirJP.component（PRODUCT_NAME）、
+  成果物名は ReviChoirJP-macOS（ワークフローのzip名・
+  upload-artifact名・パス）。リポジトリ名も
+  revichoir-jp-plugin に合わせる選択済みだが、GitHub側の
+  改名操作と反映・Macビルドは別途指示待ち。
+- 不変：プラグインコードRVCH、メーカーコードKeis、
+  バンドルID com.keiso.revichoir、パラメーターID・順序、
+  保存形式、プリセット内容、DSP。内部ターゲット名・
+  プロジェクト名・クラス名も従来通り。既存DAWプロジェクトは
+  IDで認識されるため互換。インストール時は旧
+  ReviChoir.vst3／.component を削除しないと同じプラグインが
+  2つ見えるため、READMEに明記。
+- ユーザープリセットフォルダは keiso/ReviChoir JP/User Presets
+  へ移行。旧 keiso/ReviChoir/User Presets のプリセットも
+  一覧・読み込みでき（同名は新フォルダ優先）、保存し直すと
+  新フォルダへ移って旧ファイルは消え、削除は両方消す
+  （ParameterSnapshot.h の移行対応）。
+- Linux検証：テスト／キャプチャ／VST3ターゲットをビルド成功
+  （成果物 ReviChoirJP.vst3、moduleinfoのNameは
+  "ReviChoir JP"）。テスト150項目すべて合格（改名・旧
+  プリセット移行8項目を追加。状態保存・復元、プリセット
+  読み込み、エディタのシーケンステスト含む）。
+  UIキャプチャ再撮影・目視合格（タイトル ReviChoir JP、
+  v1.0.4表示、Output右下、溢れ・重なり・ラベル欠けなし）。
+  公開テキストの実名grep 0件。
+- GitHub側で必要な操作（次回反映・ビルド時）：リポジトリ
+  Settings → General → Repository name を revichoir-jp-plugin
+  に変更（旧URLはリダイレクトされる。ただし旧名で新しい
+  リポジトリを作るとリダイレクトは切れる）。その後
+  変更ファイルを反映してMacビルドし、成果物
+  ReviChoirJP-macOS と最低macOSを実測確認する。

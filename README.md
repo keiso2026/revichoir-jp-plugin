@@ -1,4 +1,10 @@
-# ReviChoir
+# ReviChoir JP
+
+日本語版です。英語版 ReviChoir EN と区別するため、v1.0.4で
+ReviChoir から改名しました。プラグインコード・バンドルID・
+パラメーターは不変なので、既存DAWプロジェクトはそのまま
+読み込めます。旧名で保存したユーザープリセットも読み込めます
+（保存し直すと新フォルダへ移ります）。
 
 フォルマント・グレイン合成による合唱／歌唱音源（VSTi）です。
 フィルターで母音を作るのではなく、フォルマントそのものを短い粒
@@ -25,8 +31,8 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.0.3 source implemented and verified on Linux
-(DSP tests, UI capture, listening WAVs). Mac build waits for
+Status: v1.0.4 source (rename to ReviChoir JP) implemented and
+verified on Linux (DSP tests, UI capture). Mac build waits for
 ご主人様's separate instruction. See SPEC.md and PROGRESS.md.
 
 ## MIDI CC
@@ -65,27 +71,29 @@ no CC assignment (use a preset / program change instead).
 ### 2. 成果物をダウンロードする
 
 1. Actions タブで完了した実行（run）を開きます
-2. ページ下部の **Artifacts** から `ReviChoir-macOS` をダウンロードします（要GitHubログイン）
+2. ページ下部の **Artifacts** から `ReviChoirJP-macOS` をダウンロードします（要GitHubログイン）
 3. zip を展開すると、中に次の2つが入っています
-   - `ReviChoir.vst3`
-   - `ReviChoir.component`
+   - `ReviChoirJP.vst3`
+   - `ReviChoirJP.component`
 
 ### 3. Mac にインストールする
 
 | ファイル | コピー先 |
 |---|---|
-| `ReviChoir.vst3` | `~/Library/Audio/Plug-Ins/VST3/` |
-| `ReviChoir.component` | `~/Library/Audio/Plug-Ins/Components/` |
+| `ReviChoirJP.vst3` | `~/Library/Audio/Plug-Ins/VST3/` |
+| `ReviChoirJP.component` | `~/Library/Audio/Plug-Ins/Components/` |
 
 すでに古い版が入っている場合は、先に古い版を削除してからコピーしてください。
+改名前の `ReviChoir.vst3` / `ReviChoir.component` が残っていると
+同じプラグインが2つ見えるため、必ず削除してください。
 
 ### 4. 隔離属性を外す（未署名ビルドのため必要）
 
 そのままコピー＆ペーストで使えます。
 
 ```sh
-xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"ReviChoir.vst3"
-xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/"ReviChoir.component"
+xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"ReviChoirJP.vst3"
+xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/"ReviChoirJP.component"
 ```
 
 
@@ -118,7 +126,7 @@ done
 ### 5. DAW で確認する
 
 1. Studio One などの DAW を起動します（起動時にスキャンされます）。すでに起動していた場合はプラグインの再スキャンを実行してください
-2. 楽器（インストゥルメント）一覧に **ReviChoir**（keiso 製）が表示されれば成功です
+2. 楽器（インストゥルメント）一覧に **ReviChoir JP**（keiso 製）が表示されれば成功です
 3. 確認ポイント：
    - ノート48以上で音が鳴り、48未満のセレクタで子音・母音が
      切り替わること（GUIの音節表示も追従すること）
@@ -128,6 +136,24 @@ done
    - Outputの音量感（プリセット切替でOutputが変わらないこと）
 
 ## Changelog
+
+### v1.0.4
+
+- Renamed from ReviChoir to ReviChoir JP, to sit beside the
+  English edition (ReviChoir EN). Display name and GUI title
+  are now "ReviChoir JP"; the bundle files are
+  ReviChoirJP.vst3 / ReviChoirJP.component and the build
+  artifact is ReviChoirJP-macOS. Delete the old
+  ReviChoir.vst3 / ReviChoir.component when installing, or
+  the same plugin appears twice.
+- Plugin code (RVCH), manufacturer code, bundle ID
+  (com.keiso.revichoir), parameter IDs/order, saved state
+  format and preset contents are unchanged, so existing DAW
+  projects load as before. User presets saved under the old
+  folder (keiso/ReviChoir/User Presets) are still listed and
+  loaded; saving writes to keiso/ReviChoir JP/User Presets
+  and removes the same-named old file.
+- No DSP, parameter or preset changes.
 
 ### v1.0.3
 
