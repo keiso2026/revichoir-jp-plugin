@@ -82,14 +82,14 @@ jobs:
           mkdir -p dist
           find build -type d \( -name '*.vst3' -o -name '*.component' \) -exec cp -R {} dist/ \;
           ls -la dist
-          ditto -c -k --keepParent dist ReviChoir-macOS.zip
+          ditto -c -k --keepParent dist ReviChoirJP-macOS.zip
 
       - name: Upload artefacts
         uses: actions/upload-artifact@v4
         with:
-          name: ReviChoir-macOS
+          name: ReviChoirJP-macOS
           path: |
-            ReviChoir-macOS.zip
+            ReviChoirJP-macOS.zip
             build/**/*_artefacts/**/*.vst3
             build/**/*_artefacts/**/*.component
           if-no-files-found: error
