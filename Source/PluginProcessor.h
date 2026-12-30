@@ -1,5 +1,6 @@
 #pragma once
 #include <JuceHeader.h>
+#include <array>
 #include "ParameterSnapshot.h"
 #include "PluginDSP.h"
 
@@ -140,5 +141,13 @@ private:
     std::atomic<int> presetDisplayVersion { 0 };
     double currentSampleRate = 44100.0;
     keisoplug::PluginDSP dsp;
+    // Cached parameter pointers (v1.0.3): readChoirParams() runs
+    // per block and per MIDI event, and CC handling per CC event;
+    // APVTS string lookups there are wasted audio-thread work.
+    // Order matches snapIDs in the .cpp, then Output.
+    std::array<std::atomic<float>*, 16> rawParams {};
+    // CC number -> parameter (nullptr = unassigned). Filled in
+    // the constructor; see the CC table in SPEC 3.1 / README.
+    std::array<juce::RangedAudioParameter*, 128> ccParams {};
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ReviChoirAudioProcessor)
 };

@@ -169,6 +169,22 @@ public:
     void prepare (double newSampleRate, int /*maxBlockSize*/)
     {
         sampleRate = newSampleRate > 0 ? newSampleRate : 44100.0;
+        // Smoothing coefficients depend only on the sample rate
+        // (v1.0.3 CPU work): computing exp() for them on every
+        // sample was pure waste. Values are identical to the
+        // per-sample formulas they replace.
+        const float sr = (float) sampleRate;
+        auto coeff = [sr] (float tau) { return 1.0f - std::exp (-1.0f / (tau * sr)); };
+        coeffParam = coeff (0.005f);
+        coeffGain = coeff (0.003f);
+        coeffGate = coeff (0.0015f);
+        coeffEnvAttack = coeff (0.005f);
+        coeffEnvRelease = coeff (0.035f);
+        coeffVoiceAttack = coeff (0.008f);
+        coeffVoiceRelease = coeff (0.090f);
+        cachedFormantTau = -1.0f; // force recompute
+        cachedGlideMs = -1.0f;
+        cachedOutputDb = 1.0e30f;
         setupFixedFilters();
         reset();
     }
@@ -176,7 +192,8 @@ public:
     void reset()
     {
         for (auto& v : voices) v = NoteVoice {};
-        for (auto& g : grains) g.active = false;
+        for (auto& g : grains) { g.active = false; g.inActiveList = false; }
+        activeGrainCount = 0;
         grainCursor = 0;
         heldCount = 0;
         stage = Stage::Idle;
@@ -249,7 +266,8 @@ public:
     {
         heldCount = 0;
         for (auto& v : voices) { v.active = false; v.held = false; v.env = 0.0f; v.envTarget = 0.0f; }
-        for (auto& g : grains) g.active = false;
+        for (auto& g : grains) { g.active = false; g.inActiveList = false; }
+        activeGrainCount = 0;
         stage = Stage::Idle;
         stageSamplesLeft = 0;
         gains = {};
@@ -370,8 +388,8 @@ public:
     void processSampleStereo (float& outL, float& outR)
     {
         const float sr = (float) sampleRate;
-        // Parameter smoothing (~5 ms one-pole).
-        const float pc = 1.0f - std::exp (-1.0f / (0.005f * sr));
+        // Parameter smoothing (~5 ms one-pole, cached coefficient).
+        const float pc = coeffParam;
         auto smoothP = [pc] (float& cur, float target) { cur += (target - cur) * pc; };
         smoothP (smFormantPct, params.formantPct);
         smoothP (smBandwidthPct, params.bandwidthPct);
@@ -380,7 +398,12 @@ public:
         smoothP (smBreathPct, params.breathPct);
         smoothP (smDetuneCents, params.detuneCents);
         smoothP (smWidthPct, params.widthPct);
-        smoothP (smOutputGain, juce::Decibels::decibelsToGain (params.outputDb));
+        if (params.outputDb != cachedOutputDb)
+        {
+            cachedOutputDb = params.outputDb;
+            cachedOutputGain = juce::Decibels::decibelsToGain (params.outputDb);
+        }
+        smoothP (smOutputGain, cachedOutputGain);
         pitchBend += (pitchBendTarget - pitchBend) * 0.002f;
         expression += (expressionTarget - expression) * pc;
 
@@ -388,8 +411,8 @@ public:
         if (stageSamplesLeft > 0 && --stageSamplesLeft == 0)
             advanceStage();
 
-        // Gain smoothing (~3 ms).
-        const float gc = 1.0f - std::exp (-1.0f / (0.003f * sr));
+        // Gain smoothing (~3 ms, cached coefficient).
+        const float gc = coeffGain;
         auto smoothG = [gc] (float& cur, float target) { cur += (target - cur) * gc; };
         smoothG (gains.voice, gainTargets.voice);
         smoothG (gains.nasal, gainTargets.nasal);
@@ -400,8 +423,7 @@ public:
         smoothG (gains.low, gainTargets.low);
         // Gate moves faster (~1.5 ms) so stop closures stay silent
         // even though FOF grains launched earlier are still ringing.
-        gains.gate += (gainTargets.gate - gains.gate)
-                      * (1.0f - std::exp (-1.0f / (0.0015f * sr)));
+        gains.gate += (gainTargets.gate - gains.gate) * coeffGate;
         if (stage == Stage::Burst || stage == Stage::FricationBurst)
         {
             gainTargets.hp *= burstDecayCoeff;
@@ -417,8 +439,7 @@ public:
             gainTargets.noiseForm = breathNoiseLevel()
                                     + (aspirationStart - breathNoiseLevel()) * t;
             if (currentArt == Art::R)
-                gainTargets.mid *= std::pow (0.1f, 1.0f
-                    / (float) juce::jmax (1, aspirationTotal));
+                gainTargets.mid *= aspirationMidDecay;
         }
         float flapDip = 1.0f;
         if (stage == Stage::GlideSeg && (currentArt == Art::R || currentArt == Art::Ry))
@@ -444,12 +465,17 @@ public:
 
         // Global envelope for the noise bus (attack 5 ms, release 35 ms).
         const float envTarget = (heldCount > 0 && stage != Stage::TsuSilence) ? 1.0f : 0.0f;
-        const float envTau = envTarget > globalEnv ? 0.005f : 0.035f;
         globalEnv += (envTarget - globalEnv)
-                     * (1.0f - std::exp (-1.0f / (envTau * sr)));
+                     * (envTarget > globalEnv ? coeffEnvAttack
+                                              : coeffEnvRelease);
 
-        // Formant trajectory slew.
-        const float fc = 1.0f - std::exp (-1.0f / (formantTau * sr));
+        // Formant trajectory slew (coefficient cached by tau).
+        if (formantTau != cachedFormantTau)
+        {
+            cachedFormantTau = formantTau;
+            coeffFormant = 1.0f - std::exp (-1.0f / (formantTau * sr));
+        }
+        const float fc = coeffFormant;
         for (int i = 0; i < 5; ++i)
         {
             formantFreq[i] += (formantTarget[i] - formantFreq[i]) * fc;
@@ -461,8 +487,32 @@ public:
 
         const float formantScale = 1.0f + smFormantPct * 0.01f;
         const float bandwidthScale = juce::jlimit (0.5f, 2.0f, smBandwidthPct * 0.01f);
-        const float glideTau = juce::jmax (0.001f, params.glideMs * 0.001f / 3.0f);
-        const float glideCoeff = 1.0f - std::exp (-1.0f / (glideTau * sr));
+        if (params.glideMs != cachedGlideMs)
+        {
+            cachedGlideMs = params.glideMs;
+            const float glideTau = juce::jmax (0.001f, params.glideMs * 0.001f / 3.0f);
+            coeffGlide = 1.0f - std::exp (-1.0f / (glideTau * sr));
+        }
+        const float glideCoeff = coeffGlide;
+
+        // Per-sample engine constants shared by every sub-voice
+        // (v1.0.3): VOSIM decay powers and pulse cap, PAF skirt
+        // multiplier. Previously recomputed with pow() for every
+        // formant of every sub-voice.
+        VosimConsts vosimConsts;
+        {
+            const float decayBase = 0.55f + 0.40f * (smGrain * 0.01f);
+            vosimConsts.decay = std::pow (decayBase, bandwidthScale);
+            vosimConsts.decayPow[0] = 1.0f;
+            for (int i = 1; i <= 16; ++i)
+                vosimConsts.decayPow[i] = vosimConsts.decayPow[i - 1]
+                                          * vosimConsts.decay;
+            vosimConsts.invOneMinusDecay =
+                1.0f / juce::jmax (0.01f, 1.0f - vosimConsts.decay);
+            vosimConsts.cap = (int) std::lround (
+                2.0 + juce::jlimit (0.0f, 100.0f, smGrain) * 0.14);
+        }
+        const float pafBwMult = std::pow (2.0f, (smGrain - 50.0f) / 50.0f);
 
         for (int vi = 0; vi < maxVoices; ++vi)
         {
@@ -470,9 +520,9 @@ public:
             if (! v.active)
                 continue;
             // Envelope: always from the current level.
-            const float tau = v.envTarget > v.env ? 0.008f : 0.090f;
             v.env += (v.envTarget - v.env)
-                     * (1.0f - std::exp (-1.0f / (tau * sr)));
+                     * (v.envTarget > v.env ? coeffVoiceAttack
+                                            : coeffVoiceRelease);
             if (! v.held && v.env < 0.0005f)
             {
                 v.active = false;
@@ -482,6 +532,13 @@ public:
             if (stage == Stage::Vowel || stage == Stage::Moraic)
                 v.vibRamp = juce::jmin (1.0f, v.vibRamp + 1.0f / (0.35f * sr));
             v.noteFloat += (v.targetNote - v.noteFloat) * glideCoeff;
+            // Brightness multipliers depend on the voice (velocity
+            // brightness), not the sub-voice: compute once here
+            // instead of 3 pow() per sub-voice.
+            const float bright = smBrightness + v.velBright * 30.0f;
+            float brightMult[5];
+            for (int i = 0; i < 5; ++i)
+                brightMult[i] = brightnessMult (i, bright);
 
             for (int si = 0; si < v.subCount; ++si)
             {
@@ -493,12 +550,11 @@ public:
                 const float vibSemis = depthCents * 0.01f
                     * std::sin (2.0f * juce::MathConstants<float>::pi * (float) sub.vibPhase);
                 const float detuneSemis = sub.detunePattern * smDetuneCents * 0.01f;
-                const double f0 = 440.0 * std::pow (2.0,
+                const double f0 = 440.0 * std::exp2 (
                     ((double) v.noteFloat + pitchBend + vibSemis + detuneSemis - 69.0) / 12.0);
 
                 // Effective formants for this sub-voice.
                 float effFreq[5], effAmp[5], effBw[5];
-                const float bright = smBrightness + v.velBright * 30.0f;
                 for (int i = 0; i < 5; ++i)
                 {
                     float f = formantFreq[i] * formantScale * sub.formantScale;
@@ -507,7 +563,7 @@ public:
                     effFreq[i] = f;
                     const float nyqFade = juce::jlimit (0.0f, 1.0f,
                         (0.5f * sr - f) / (0.05f * sr));
-                    effAmp[i] = formantGain[i] * brightnessMult (i, bright) * nyqFade;
+                    effAmp[i] = formantGain[i] * brightMult[i] * nyqFade;
                     if (i == 0)
                         effAmp[i] *= 1.0f + gains.nasal;
                     effBw[i] = baseBandwidth[i] * bandwidthScale;
@@ -539,7 +595,8 @@ public:
                         break;
                     case Engine::VOSIM:
                     {
-                        const float s = renderVosim (sub.phase, f0, effFreq, effAmp)
+                        const float s = renderVosim (sub.phase, f0, effFreq, effAmp,
+                                                     vosimConsts)
                                         * gains.voice;
                         accum[vi][0] += s * panL;
                         accum[vi][1] += s * panR;
@@ -547,7 +604,8 @@ public:
                     }
                     case Engine::PAF:
                     {
-                        const float s = renderPaf (sub.phase, f0, effFreq, effAmp, effBw)
+                        const float s = renderPaf (sub.phase, f0, effFreq, effAmp, effBw,
+                                                   pafBwMult)
                                         * gains.voice;
                         accum[vi][0] += s * panL;
                         accum[vi][1] += s * panR;
@@ -557,11 +615,14 @@ public:
             }
         }
 
-        // FOF grain pool.
-        for (auto& g : grains)
+        // FOF grain pool: iterate only the active grains
+        // (v1.0.3). Scanning all 768 pool slots every sample --
+        // including in VOSIM/PAF, where no grains exist -- was a
+        // fixed cost on every engine. Summation order changes,
+        // so output can differ in the last float bits only.
+        for (int gi = 0; gi < activeGrainCount; )
         {
-            if (! g.active)
-                continue;
+            auto& g = grains[(size_t) activeGrains[(size_t) gi]];
             float attackEnv = 1.0f;
             if (g.age < g.attackSamples)
             {
@@ -577,7 +638,14 @@ public:
             const float nzi = g.zr * g.rotI + g.zi * g.rotR;
             g.zr = nzr; g.zi = nzi;
             if (++g.age >= g.lifeSamples)
+            {
                 g.active = false;
+                g.inActiveList = false;
+                activeGrains[(size_t) gi] =
+                    activeGrains[(size_t) --activeGrainCount];
+                continue; // swapped-in grain still needs its sample
+            }
+            ++gi;
         }
 
         float mixL = 0.0f, mixR = 0.0f;
@@ -816,6 +884,7 @@ private:
     struct Grain
     {
         bool active = false;
+        bool inActiveList = false;
         int voiceIdx = 0;
         float panL = 0.7071f, panR = 0.7071f;
         float zr = 0, zi = 0;              // decaying complex sinusoid
@@ -957,8 +1026,14 @@ private:
         {
             if (effAmp[i] <= 0.0005f || effFreq[i] >= sr * 0.5f)
                 continue;
-            auto& g = grains[(size_t) grainCursor];
+            const int grainIdx = grainCursor;
+            auto& g = grains[(size_t) grainIdx];
             grainCursor = (grainCursor + 1) % grainPoolSize;
+            if (! g.inActiveList && activeGrainCount < grainPoolSize)
+            {
+                g.inActiveList = true;
+                activeGrains[(size_t) activeGrainCount++] = grainIdx;
+            }
             const float alpha = juce::MathConstants<float>::pi * effBw[i]; // decay rate /s
             const float omega = 2.0f * juce::MathConstants<float>::pi * effFreq[i] / sr;
             const float decay = std::exp (-alpha / sr);
@@ -987,13 +1062,19 @@ private:
         }
     }
 
-    float renderVosim (double phase, double f0,
-                       const float effFreq[5], const float effAmp[5]) const
+    // VOSIM constants shared by all sub-voices within one sample.
+    struct VosimConsts
     {
-        // Grain knob: pulse-train cap and per-pulse decay.
-        const float decayBase = 0.55f + 0.40f * (smGrain * 0.01f);
-        const float decay = std::pow (decayBase,
-                                      juce::jlimit (0.5f, 2.0f, smBandwidthPct * 0.01f));
+        float decay = 0.75f;
+        float decayPow[17] = {}; // decay^0 .. decay^16 (cap max)
+        float invOneMinusDecay = 4.0f;
+        int cap = 9;
+    };
+
+    float renderVosim (double phase, double f0,
+                       const float effFreq[5], const float effAmp[5],
+                       const VosimConsts& vc) const
+    {
         const double tInPeriod = phase / juce::jmax (20.0, f0); // seconds
         float sum = 0.0f;
         for (int i = 0; i < 5; ++i)
@@ -1001,9 +1082,8 @@ private:
             const double fc = effFreq[i];
             if (effAmp[i] <= 0.0005f || fc <= f0)
                 continue;
-            const int count = vosimPulseCount (smGrain, f0, fc);
-            if (count <= 0)
-                continue;
+            const int fit = (int) std::floor (fc / f0);
+            const int count = juce::jmax (1, juce::jmin (vc.cap, fit));
             const double pulsePos = tInPeriod * fc; // in pulse widths
             const int k = (int) std::floor (pulsePos);
             float value = 0.0f;
@@ -1011,13 +1091,12 @@ private:
             {
                 const float frac = (float) (pulsePos - k);
                 const float s = std::sin (juce::MathConstants<float>::pi * frac);
-                value = s * s * std::pow (decay, (float) k);
+                value = s * s * vc.decayPow[k];
             }
             // Subtract the train's theoretical mean (DC removal):
             // integral of sin^2 over one pulse is half its width.
             const float mean = 0.5f * (float) (f0 / fc)
-                * (1.0f - std::pow (decay, (float) count))
-                / juce::jmax (0.01f, 1.0f - decay);
+                * (1.0f - vc.decayPow[count]) * vc.invOneMinusDecay;
             sum += (value - mean) * effAmp[i];
         }
         return sum * vosimLevel;
@@ -1025,15 +1104,14 @@ private:
 
     float renderPaf (double phase, double f0,
                      const float effFreq[5], const float effAmp[5],
-                     const float effBw[5]) const
+                     const float effBw[5], float bwMult) const
     {
         const float sr = (float) sampleRate;
-        // Grain knob: effective bandwidth 0.5x .. 2x (skirt width).
-        const float bwMult = std::pow (2.0f, (smGrain - 50.0f) / 50.0f);
+        // Float cos() (v1.0.3): double cos() x10 per sub-voice
+        // was the PAF bottleneck. The argument is still formed
+        // in double so the phase stays accurate at large k.
         const double theta = 2.0 * juce::MathConstants<double>::pi * phase;
         const float sinHalf = (float) std::sin (theta * 0.5);
-        const float cosTheta = (float) std::cos (theta);
-        const float sinTheta = (float) std::sin (theta);
         float sum = 0.0f;
         for (int i = 0; i < 5; ++i)
         {
@@ -1045,16 +1123,11 @@ private:
             const float frac = (float) (ratio - k);
             // Carrier: interpolation between harmonics k and k+1,
             // both phase-aligned (cosine) at the period start.
-            // cos(k*theta) by repeated complex multiplication.
-            float zr = 1.0f, zi = 0.0f;
-            for (int m = 0; m < k; ++m)
-            {
-                const float nr = zr * cosTheta - zi * sinTheta;
-                const float ni = zr * sinTheta + zi * cosTheta;
-                zr = nr; zi = ni;
-            }
-            const float cosK = zr;
-            const float cosK1 = zr * cosTheta - zi * sinTheta;
+            // Direct cos() (v1.0.3): the old repeated complex
+            // multiplication ran k steps per formant per
+            // sub-voice, and k reaches ~30 for low notes.
+            const float cosK = std::cos ((float) ((double) k * theta));
+            const float cosK1 = std::cos ((float) ((double) (k + 1) * theta));
             const float carrier = (1.0f - frac) * cosK + frac * cosK1;
             // Waveshaped pulse: 1 / (1 + (a sin(theta/2))^2),
             // peak 1 at theta = 0, width set by the bandwidth.
@@ -1372,6 +1445,8 @@ private:
                     gainTargets.noiseForm = aspirationStart;
                     aspirationTotal = aspirationSamplesLeft =
                         (int) ((velar ? 0.045 : 0.030) * sampleRate);
+                    aspirationMidDecay = std::pow (0.1f, 1.0f
+                        / (float) juce::jmax (1, aspirationTotal));
                 }
                 else if (currentArt == Art::R || currentArt == Art::Ry)
                 {
@@ -1388,6 +1463,8 @@ private:
                         gainTargets.mid = 0.30f * cg;
                     aspirationTotal = aspirationSamplesLeft =
                         (int) ((backR ? 0.030 : 0.022) * sampleRate);
+                    aspirationMidDecay = std::pow (0.1f, 1.0f
+                        / (float) juce::jmax (1, aspirationTotal));
                 }
                 break;
             }
@@ -1450,7 +1527,16 @@ private:
 
     std::array<NoteVoice, maxVoices> voices {};
     std::array<Grain, grainPoolSize> grains {};
+    std::array<int, grainPoolSize> activeGrains {};
+    int activeGrainCount = 0;
     int grainCursor = 0;
+    // Cached smoothing coefficients (set in prepare()).
+    float coeffParam = 0.0f, coeffGain = 0.0f, coeffGate = 0.0f;
+    float coeffEnvAttack = 0.0f, coeffEnvRelease = 0.0f;
+    float coeffVoiceAttack = 0.0f, coeffVoiceRelease = 0.0f;
+    float coeffFormant = 0.0f, cachedFormantTau = -1.0f;
+    float coeffGlide = 0.0f, cachedGlideMs = -1.0f;
+    float cachedOutputDb = 1.0e30f, cachedOutputGain = 1.0f;
     std::uint64_t grainLaunchCount = 0;
     std::uint64_t onsetCounter = 0;
     int articulationCount = 0;
@@ -1467,6 +1553,7 @@ private:
     int aspirationSamplesLeft = 0;
     int aspirationTotal = 1;
     float aspirationStart = 0.0f;
+    float aspirationMidDecay = 1.0f;
 
     Gains gains, gainTargets;
     float globalEnv = 0.0f;

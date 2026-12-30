@@ -6,7 +6,8 @@
 // presets, A/B, preset re-selection) with instrument adaptations:
 // no bypass/Mix, Output excluded from snapshots, MIDI selector
 // mapping identical to the companion beeper voice instrument
-// (SPEC 3.1), program change and CC1/CC11/CC74.
+// (SPEC 3.1), program change and MIDI CC assignments
+// (CC1/CC11/CC74 plus CC20-30, SPEC 3.1 table).
 
 ReviChoirAudioProcessor::ReviChoirAudioProcessor()
     : AudioProcessor (BusesProperties()
@@ -14,6 +15,40 @@ ReviChoirAudioProcessor::ReviChoirAudioProcessor()
       apvts (*this, nullptr, "Parameters", createParameterLayout())
 {
     presetParameter = apvts.getRawParameterValue (presetParameterID);
+    const char* const rawIDs[16] = {
+        engineParameterID, formantParameterID, bandwidthParameterID,
+        grainParameterID, brightnessParameterID, breathParameterID,
+        consonantLevelParameterID, consonantTimeParameterID,
+        glideParameterID, voicesParameterID, detuneParameterID,
+        widthParameterID, vibratoRateParameterID,
+        vibratoDepthParameterID, velSensParameterID, outputParameterID
+    };
+    for (int i = 0; i < 16; ++i)
+        rawParams[(size_t) i] = apvts.getRawParameterValue (rawIDs[i]);
+    // MIDI CC assignments (v1.0.3, SPEC 3.1). CC20-30 are
+    // undefined in the MIDI spec (general purpose), so they do
+    // not collide with sustain (64), all-notes-off (120/123) or
+    // other standard uses; the contiguous block is easy to set
+    // up as DAW automation lanes. CC74 keeps its v1.0.0 role.
+    // Engine and Voices are latched at note start, so they are
+    // deliberately not assigned: a CC would only take effect on
+    // the next note, which reads as a malfunction while playing.
+    const struct { int cc; const char* id; } ccTable[] = {
+        { 20, bandwidthParameterID },      // 50..200 %
+        { 21, grainParameterID },          // 0..100
+        { 22, brightnessParameterID },     // 0..100
+        { 23, breathParameterID },         // 0..100 %
+        { 24, consonantLevelParameterID }, // -24..+12 dB
+        { 25, consonantTimeParameterID },  // 50..200 %
+        { 26, glideParameterID },          // 0..300 ms
+        { 27, detuneParameterID },         // 0..30 cents
+        { 28, widthParameterID },          // 0..100
+        { 29, vibratoRateParameterID },    // 3..8 Hz
+        { 30, velSensParameterID },        // 0..100
+        { 74, formantParameterID },        // -50..+50 %
+    };
+    for (const auto& e : ccTable)
+        ccParams[(size_t) e.cc] = apvts.getParameter (e.id);
 }
 ReviChoirAudioProcessor::~ReviChoirAudioProcessor() = default;
 
@@ -354,23 +389,23 @@ void ReviChoirAudioProcessor::applyPendingProgramChange()
 keisoplug::ChoirParams ReviChoirAudioProcessor::readChoirParams()
 {
     keisoplug::ChoirParams cp;
-    auto get = [this] (const char* id) { return apvts.getRawParameterValue (id)->load(); };
-    cp.engine = (int) get (engineParameterID);
-    cp.formantPct = get (formantParameterID);
-    cp.bandwidthPct = get (bandwidthParameterID);
-    cp.grain = get (grainParameterID);
-    cp.brightness = get (brightnessParameterID);
-    cp.breathPct = get (breathParameterID);
-    cp.consonantLevelDb = get (consonantLevelParameterID);
-    cp.consonantTimePct = get (consonantTimeParameterID);
-    cp.glideMs = get (glideParameterID);
-    cp.voices = (int) get (voicesParameterID);
-    cp.detuneCents = get (detuneParameterID);
-    cp.widthPct = get (widthParameterID);
-    cp.vibratoRateHz = get (vibratoRateParameterID);
-    cp.vibratoDepthCents = get (vibratoDepthParameterID);
-    cp.velSensPct = get (velSensParameterID);
-    cp.outputDb = get (outputParameterID);
+    auto get = [this] (int i) { return rawParams[(size_t) i]->load(); };
+    cp.engine = (int) get (0);
+    cp.formantPct = get (1);
+    cp.bandwidthPct = get (2);
+    cp.grain = get (3);
+    cp.brightness = get (4);
+    cp.breathPct = get (5);
+    cp.consonantLevelDb = get (6);
+    cp.consonantTimePct = get (7);
+    cp.glideMs = get (8);
+    cp.voices = (int) get (9);
+    cp.detuneCents = get (10);
+    cp.widthPct = get (11);
+    cp.vibratoRateHz = get (12);
+    cp.vibratoDepthCents = get (13);
+    cp.velSensPct = get (14);
+    cp.outputDb = get (15);
     return cp;
 }
 
@@ -450,14 +485,20 @@ void ReviChoirAudioProcessor::handleMidiMessage (const juce::MidiMessage& msg)
         {
             case 1:  dsp.setModWheel ((float) value / 127.0f); break;
             case 11: dsp.setExpression ((float) value / 127.0f); break;
-            case 74: // Formant shift: writes the parameter (GUI follows)
-                setParameterValue (formantParameterID,
-                                   -50.0f + (float) value / 127.0f * 100.0f);
-                break;
             case 120: case 123: // all sound off / all notes off
                 dsp.panic();
                 break;
-            default: break;
+            default:
+                // Assigned CCs (CC20-30, CC74) write the parameter
+                // itself, so the GUI knob follows and the preset
+                // " *" indicator sees the change, exactly like
+                // CC74 did before. All assigned ranges are linear,
+                // so the normalised value is value/127. The DSP
+                // smooths the sounding-voice parameters (~5 ms),
+                // so stepped CCs do not zipper.
+                if (auto* param = ccParams[(size_t) cc])
+                    param->setValueNotifyingHost ((float) value / 127.0f);
+                break;
         }
     }
 }
@@ -523,7 +564,7 @@ void ReviChoirAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             pos = at;
         }
         handleMidiMessage (metadata.getMessage());
-        // A CC74 in this block should be audible in this block.
+        // A CC in this block should be audible in this block.
         dsp.setParams (readChoirParams());
     }
     renderRange (pos, numSamples);
