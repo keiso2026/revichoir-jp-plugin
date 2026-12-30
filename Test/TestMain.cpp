@@ -41,6 +41,9 @@ Ev noteOnAt (double t, int note, float vel = 0.9f, double sr = SR)
 { return { (int) std::llround (t * sr), juce::MidiMessage::noteOn (1, note, vel) }; }
 Ev noteOffAt (double t, int note, double sr = SR)
 { return { (int) std::llround (t * sr), juce::MidiMessage::noteOff (1, note) }; }
+Ev ccAt (double t, int cc, int value, double sr = SR)
+{ return { (int) std::llround (t * sr),
+           juce::MidiMessage::controllerEvent (1, cc, value) }; }
 
 // Renders scheduled MIDI events through the processor.
 juce::AudioBuffer<float> renderEvents (P& proc, std::vector<Ev> events,
@@ -567,6 +570,40 @@ int renderSamples (const juce::File& dir)
                          names[e], (int) chart.size(), total);
         }
     }
+    // 8b. v1.0.3 CC demo: held "ka" chord while CC74 (formant),
+    //     CC23 (breath), CC22 (brightness), CC28 (width) and
+    //     CC27 (detune) sweep, then settle back.
+    {
+        P p; p.prepareToPlay (SR, 512);
+        std::vector<Ev> ev;
+        ev.push_back (noteOnAt (0.05, 26)); // k
+        ev.push_back (noteOnAt (0.05, 12)); // a
+        for (int n : { 59, 62, 66, 71 })    // B minor chord
+            ev.push_back (noteOnAt (0.10, n, 0.85f));
+        auto sweep = [&ev] (int cc, double t0, double t1, int v0, int v1)
+        {
+            const int steps = 40;
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double t = t0 + (t1 - t0) * i / steps;
+                const int v = v0 + (v1 - v0) * i / steps;
+                ev.push_back (ccAt (t, cc, juce::jlimit (0, 127, v)));
+            }
+        };
+        sweep (74, 0.6, 2.2, 64, 110);   // formant up (smaller voice)
+        sweep (23, 2.2, 3.4, 25, 110);   // breath up
+        sweep (22, 3.4, 4.6, 64, 120);   // brightness up
+        sweep (28, 4.6, 5.6, 76, 127);   // width full
+        sweep (27, 5.6, 6.6, 51, 120);   // detune wide
+        sweep (74, 6.6, 8.0, 110, 40);   // formant down (deeper)
+        sweep (23, 6.6, 8.0, 110, 25);
+        for (int n : { 59, 62, 66, 71 })
+            ev.push_back (noteOffAt (8.4, n));
+        auto buf = renderEvents (p, ev, 8.9);
+        if (writeWav (dir.getChildFile ("cc-demo.wav"), buf)) ++written;
+        std::printf ("INFO cc-demo rms %.4f peak %.3f\n",
+                     statsOf (buf).rms, statsOf (buf).peak);
+    }
     // 9. Hya phrases (listening check): hyakka-jiten,
     //    hyuuman, seiseki-hyou -- FOF then PAF, through the
     //    real MIDI selector path.
@@ -575,7 +612,7 @@ int renderSamples (const juce::File& dir)
         ++written;
     std::printf ("wrote %d sample WAVs to %s\n", written,
                  dir.getFullPathName().toRawUTF8());
-    return written == 10 ? 0 : 1;
+    return written == 11 ? 0 : 1;
 }
 
 // Renders a slice of an example MIDI file (FOF, default preset)
@@ -1351,6 +1388,73 @@ int main (int argc, char* argv[])
                "preset reference: returning value clears");
     }
 
+    // --- MIDI CC assignments (v1.0.3): CC20-30 + CC74 write
+    // the parameter (full range, linear); standard CCs that are
+    // not assigned (64 sustain) must not move anything. ---
+    {
+        struct CcCase { int cc; const char* id; float lo, hi; };
+        const CcCase cases[] = {
+            { 20, P::bandwidthParameterID, 50.0f, 200.0f },
+            { 21, P::grainParameterID, 0.0f, 100.0f },
+            { 22, P::brightnessParameterID, 0.0f, 100.0f },
+            { 23, P::breathParameterID, 0.0f, 100.0f },
+            { 24, P::consonantLevelParameterID, -24.0f, 12.0f },
+            { 25, P::consonantTimeParameterID, 50.0f, 200.0f },
+            { 26, P::glideParameterID, 0.0f, 300.0f },
+            { 27, P::detuneParameterID, 0.0f, 30.0f },
+            { 28, P::widthParameterID, 0.0f, 100.0f },
+            { 29, P::vibratoRateParameterID, 3.0f, 8.0f },
+            { 30, P::velSensParameterID, 0.0f, 100.0f },
+            { 74, P::formantParameterID, -50.0f, 50.0f },
+        };
+        bool allOk = true;
+        for (const auto& c : cases)
+        {
+            P p; p.prepareToPlay (SR, 512);
+            juce::AudioBuffer<float> buf (2, 512);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::controllerEvent (1, c.cc, 127), 0);
+            p.processBlock (buf, midi);
+            const float tolHi = (c.hi - c.lo) * 0.01f + 0.6f;
+            if (std::abs (getParam (p, c.id) - c.hi) > tolHi)
+                allOk = false;
+            juce::MidiBuffer midi0;
+            midi0.addEvent (juce::MidiMessage::controllerEvent (1, c.cc, 0), 0);
+            p.processBlock (buf, midi0);
+            if (std::abs (getParam (p, c.id) - c.lo) > tolHi)
+                allOk = false;
+            // Mid value lands near the middle of the range.
+            juce::MidiBuffer midiMid;
+            midiMid.addEvent (juce::MidiMessage::controllerEvent (1, c.cc, 64), 0);
+            p.processBlock (buf, midiMid);
+            const float mid = c.lo + (c.hi - c.lo) * 64.0f / 127.0f;
+            if (std::abs (getParam (p, c.id) - mid) > tolHi)
+                allOk = false;
+        }
+        check (allOk, "CC20-30/CC74 map full range to their parameters");
+        // Unassigned standard CCs move nothing; CC1/CC11 keep
+        // their performance roles without touching parameters.
+        P p; p.prepareToPlay (SR, 512);
+        juce::AudioBuffer<float> buf (2, 512);
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 64, 127), 0);
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 1, 127), 10);
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 11, 0), 20);
+        p.processBlock (buf, midi);
+        check (std::abs (getParam (p, P::grainParameterID) - 50.0f) < 0.01f
+               && std::abs (getParam (p, P::vibratoDepthParameterID) - 25.0f) < 0.01f,
+               "CC64/CC1/CC11 do not write parameters");
+        // CC change marks the preset as modified (reference check).
+        const auto ref = p.getFactoryPresetReference (0);
+        check (p.currentSettingsMatchReference (ref),
+               "CC test: startup still matches 001");
+        juce::MidiBuffer midiCc;
+        midiCc.addEvent (juce::MidiMessage::controllerEvent (1, 23, 127), 0);
+        p.processBlock (buf, midiCc);
+        check (! p.currentSettingsMatchReference (ref),
+               "CC23 change marks preset modified");
+    }
+
     // --- Editor sequence tests (through the editor paths) ---
     {
         P p; p.prepareToPlay (SR, 512);
@@ -1412,6 +1516,20 @@ int main (int argc, char* argv[])
             editor->refreshPresetSelectionDisplay();
             check (editor->getDisplayedPresetText() == "003: Cathedral Choir",
                    "editor: returning value clears asterisk");
+            // A CC-driven change also adds the asterisk (v1.0.3),
+            // and the knob parameter itself has moved (GUI follows
+            // through the attachment).
+            {
+                juce::MidiBuffer ccMidi;
+                ccMidi.addEvent (juce::MidiMessage::controllerEvent (1, 21, 127), 0);
+                p.processBlock (buf, ccMidi);
+                editor->refreshPresetSelectionDisplay();
+                check (std::abs (getParam (p, P::grainParameterID) - 100.0f) < 0.6f
+                       && editor->getDisplayedPresetText() == "003: Cathedral Choir *",
+                       "editor: CC21 moves grain and adds asterisk");
+                setParam (p, P::grainParameterID, 40.0f);
+                editor->refreshPresetSelectionDisplay();
+            }
             // A/B: edit in A, switch to B, back to A: edit survives.
             setParam (p, P::grainParameterID, 23.0f);
             p.setActiveABSlot (1);
