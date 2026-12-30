@@ -31,9 +31,10 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.0.4 source (rename to ReviChoir JP) implemented and
-verified on Linux (DSP tests, UI capture). Mac build waits for
-ご主人様's separate instruction. See SPEC.md and PROGRESS.md.
+Status: v1.0.5 source (r-row and small-tsu articulation)
+implemented and verified on Linux (DSP tests, UI capture).
+Mac build waits for ご主人様's separate instruction.
+See SPEC.md and PROGRESS.md.
 
 ## MIDI CC
 
@@ -73,27 +74,29 @@ no CC assignment (use a preset / program change instead).
 1. Actions タブで完了した実行（run）を開きます
 2. ページ下部の **Artifacts** から `ReviChoirJP-macOS` をダウンロードします（要GitHubログイン）
 3. zip を展開すると、中に次の2つが入っています
-   - `ReviChoirJP.vst3`
-   - `ReviChoirJP.component`
+   - `ReviChoir JP.vst3`
+   - `ReviChoir JP.component`
 
 ### 3. Mac にインストールする
 
 | ファイル | コピー先 |
 |---|---|
-| `ReviChoirJP.vst3` | `~/Library/Audio/Plug-Ins/VST3/` |
-| `ReviChoirJP.component` | `~/Library/Audio/Plug-Ins/Components/` |
+| `ReviChoir JP.vst3` | `~/Library/Audio/Plug-Ins/VST3/` |
+| `ReviChoir JP.component` | `~/Library/Audio/Plug-Ins/Components/` |
 
 すでに古い版が入っている場合は、先に古い版を削除してからコピーしてください。
-改名前の `ReviChoir.vst3` / `ReviChoir.component` が残っていると
-同じプラグインが2つ見えるため、必ず削除してください。
+改名前の `ReviChoir.vst3` / `ReviChoir.component` や、
+v1.0.4の空白なしファイル名 `ReviChoirJP.vst3` /
+`ReviChoirJP.component` が残っていると同じプラグインが
+複数見えるため、必ず削除してください。
 
 ### 4. 隔離属性を外す（未署名ビルドのため必要）
 
 そのままコピー＆ペーストで使えます。
 
 ```sh
-xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"ReviChoirJP.vst3"
-xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/"ReviChoirJP.component"
+xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"ReviChoir JP.vst3"
+xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/"ReviChoir JP.component"
 ```
 
 
@@ -136,6 +139,27 @@ done
    - Outputの音量感（プリセット切替でOutputが変わらないこと）
 
 ## Changelog
+
+### v1.0.5
+
+- R-row (tap) articulation: shorter segment with a longer,
+  deeper flat contact, an F3 dip at contact that springs back
+  into the vowel, and a stronger release tick before every
+  vowel (previously only before u/e/o), so ra/ri/rya keep
+  their edge word-initially.
+- Small tsu (geminate): the silence is a little longer, scales
+  with Consonant Time, cuts faster to true silence, and the
+  following consonant's burst/frication and aspiration are
+  tenser, as in a real geminate release.
+- Bundle file names now match the display name exactly,
+  space included: "ReviChoir JP.vst3" /
+  "ReviChoir JP.component" / "ReviChoir JP.app" (the same
+  naming rule as the other plugins). v1.0.4 briefly used
+  the spaceless ReviChoirJP names; delete those files (and
+  the pre-rename ReviChoir ones) when installing, or the
+  same plugin appears more than once. The build artifact
+  zip stays ReviChoirJP-macOS.
+- No parameter, preset or saved-state changes.
 
 ### v1.0.4
 
