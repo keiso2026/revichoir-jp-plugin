@@ -3,7 +3,7 @@
 #include "PluginProcessor.h"
 #include <array>
 
-// ReviChoir editor (SPEC section 6): dark panel, pale gold accent.
+// ReviChoir JP editor (SPEC section 6): dark panel, pale gold accent.
 // Title is the plugin name ONLY (no vendor name, standing rule);
 // version label bottom-right from the project version; no ON
 // checkbox (instrument); Output knob bottom-right; A / ">" copy /

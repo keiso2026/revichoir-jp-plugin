@@ -6,7 +6,7 @@
 #include <cstdint>
 
 // =====================================================================
-// ReviChoir DSP core (SPEC.md sections 2-3).
+// ReviChoir JP DSP core (SPEC.md sections 2-3).
 //
 // Formant-grain choir: instead of filtering a glottal source, each
 // formant is generated directly as a train of short grains launched

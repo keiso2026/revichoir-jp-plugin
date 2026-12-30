@@ -16,6 +16,14 @@
 // The plugin name comes from the JucePlugin_Name macro, so this file
 // needs NO per-plugin edits. All functions here run on the message
 // thread (or a test thread); nothing is called from the audio thread.
+//
+// Rename migration (v1.0.4): this plugin was renamed from
+// "ReviChoir" to "ReviChoir JP" beside the English edition, which
+// moves the preset folder. Presets saved under the old folder are
+// still listed and loaded (the new folder wins on a name clash),
+// saving writes to the new folder and removes the same-named old
+// file, and deleting removes both copies so a deleted preset does
+// not come back.
 namespace keisoplug
 {
 
@@ -81,6 +89,16 @@ inline juce::File getUserPresetDirectory()
              .getChildFile ("User Presets");
 }
 
+// Pre-rename folder (v1.0.3 and earlier). Read-only fallback; see
+// the migration note at the top of this file.
+inline juce::File getLegacyUserPresetDirectory()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+             .getChildFile ("keiso")
+             .getChildFile ("ReviChoir")
+             .getChildFile ("User Presets");
+}
+
 // Keep the file name safe on every OS while leaving ordinary names
 // (including Japanese) readable: strip path separators and control
 // characters, collapse leading/trailing dots and spaces.
@@ -104,14 +122,21 @@ inline juce::File getUserPresetFile (const juce::String& name)
     return getUserPresetDirectory().getChildFile (sanitiseUserPresetName (name) + ".json");
 }
 
+inline juce::File getLegacyUserPresetFile (const juce::String& name)
+{
+    return getLegacyUserPresetDirectory().getChildFile (sanitiseUserPresetName (name) + ".json");
+}
+
 inline juce::StringArray listUserPresetNames()
 {
     juce::StringArray names;
-    const auto dir = getUserPresetDirectory();
-    if (dir.isDirectory())
+    for (const auto& dir : { getUserPresetDirectory(), getLegacyUserPresetDirectory() })
     {
-        for (const auto& file : dir.findChildFiles (juce::File::findFiles, false, "*.json"))
-            names.add (file.getFileNameWithoutExtension());
+        if (dir.isDirectory())
+        {
+            for (const auto& file : dir.findChildFiles (juce::File::findFiles, false, "*.json"))
+                names.addIfNotAlreadyThere (file.getFileNameWithoutExtension());
+        }
     }
     names.sortNatural();
     return names;
@@ -119,7 +144,8 @@ inline juce::StringArray listUserPresetNames()
 
 inline bool userPresetExists (const juce::String& name)
 {
-    return getUserPresetFile (name).existsAsFile();
+    return getUserPresetFile (name).existsAsFile()
+        || getLegacyUserPresetFile (name).existsAsFile();
 }
 
 // Format tag written into each preset file: the plugin name with
@@ -145,12 +171,19 @@ inline bool saveUserPreset (const juce::String& name, const ParameterSnapshot& s
     const auto file = getUserPresetFile (cleanName);
     if (file.getParentDirectory().createDirectory().failed())
         return false;
-    return file.replaceWithText (text);
+    if (! file.replaceWithText (text))
+        return false;
+    // Complete the rename migration for this name: the stale
+    // pre-rename copy must not shadow or resurrect the preset.
+    getLegacyUserPresetFile (cleanName).deleteFile();
+    return true;
 }
 
 inline bool loadUserPreset (const juce::String& name, ParameterSnapshot& outSnapshot)
 {
-    const auto file = getUserPresetFile (name);
+    auto file = getUserPresetFile (name);
+    if (! file.existsAsFile())
+        file = getLegacyUserPresetFile (name); // pre-rename folder
     if (! file.existsAsFile())
         return false;
     const auto parsed = juce::JSON::parse (file.loadFileAsString());
@@ -166,8 +199,13 @@ inline bool loadUserPreset (const juce::String& name, ParameterSnapshot& outSnap
 
 inline bool deleteUserPreset (const juce::String& name)
 {
-    const auto file = getUserPresetFile (name);
-    return file.existsAsFile() && file.deleteFile();
+    // Remove both the current and the pre-rename copy, otherwise a
+    // legacy file would make the deleted preset reappear.
+    const auto current = getUserPresetFile (name);
+    const auto legacy = getLegacyUserPresetFile (name);
+    const bool removedCurrent = current.existsAsFile() && current.deleteFile();
+    const bool removedLegacy = legacy.existsAsFile() && legacy.deleteFile();
+    return removedCurrent || removedLegacy;
 }
 
 } // namespace keisoplug

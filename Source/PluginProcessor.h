@@ -4,7 +4,7 @@
 #include "ParameterSnapshot.h"
 #include "PluginDSP.h"
 
-// ReviChoir processor. Instrument (VSTi): no ON checkbox / bypass,
+// ReviChoir JP processor. Instrument (VSTi): no ON checkbox / bypass,
 // no Mix (standing instrument rule). Output is excluded from
 // factory presets, user presets and A/B snapshots: snapshot
 // capture/apply only touches the explicit ID list in the .cpp, so

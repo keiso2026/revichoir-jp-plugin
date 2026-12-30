@@ -2,7 +2,7 @@
 #include "PluginEditor.h"
 #include <cmath>
 
-// ReviChoir processor (SPEC.md). Common template machinery (user
+// ReviChoir JP processor (SPEC.md). Common template machinery (user
 // presets, A/B, preset re-selection) with instrument adaptations:
 // no bypass/Mix, Output excluded from snapshots, MIDI selector
 // mapping identical to the companion beeper voice instrument
