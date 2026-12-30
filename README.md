@@ -25,10 +25,35 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.0.0 source implemented and verified on Linux
-(DSP tests, UI capture, listening WAVs). Mac build not yet run;
-it waits for ご主人様's separate instruction. See SPEC.md and
-PROGRESS.md.
+Status: v1.0.3 source implemented and verified on Linux
+(DSP tests, UI capture, listening WAVs). Mac build waits for
+ご主人様's separate instruction. See SPEC.md and PROGRESS.md.
+
+## MIDI CC
+
+CC1 = vibrato depth (added), CC11 = expression (volume),
+CC74 = Formant. From v1.0.3 the following also write their
+parameter directly (the GUI knob follows, and the preset
+name gains " *" like any other edit). The full CC range maps
+linearly onto the full parameter range.
+
+| CC | Parameter | Range |
+|---|---|---|
+| 20 | Bandwidth | 50-200 % |
+| 21 | Grain | 0-100 |
+| 22 | Brightness | 0-100 |
+| 23 | Breath | 0-100 % |
+| 24 | Consonant Level | -24..+12 dB |
+| 25 | Consonant Time | 50-200 % |
+| 26 | Glide | 0-300 ms |
+| 27 | Detune | 0-30 cents |
+| 28 | Width | 0-100 |
+| 29 | Vibrato Rate | 3-8 Hz |
+| 30 | Vel Sens | 0-100 |
+| 74 | Formant | -50..+50 % |
+
+Engine and Voices are fixed when a note starts, so they have
+no CC assignment (use a preset / program change instead).
 
 ## 手順
 
@@ -103,6 +128,23 @@ done
    - Outputの音量感（プリセット切替でOutputが変わらないこと）
 
 ## Changelog
+
+### v1.0.3
+
+- MIDI CC assignments added: CC20-30 write Bandwidth, Grain,
+  Brightness, Breath, Consonant Level, Consonant Time, Glide,
+  Detune, Width, Vibrato Rate and Vel Sens (see the table
+  above). CC1/CC11/CC74 are unchanged.
+- CPU optimisation with no intended sound change: active-grain
+  list instead of scanning the whole grain pool every sample,
+  cached smoothing coefficients, shared per-sample engine
+  constants, float cos() in the PAF carrier, and cached
+  parameter pointers. Measured on Linux at 16 notes x 4
+  voices, 48 kHz: FOF about 10.7% -> 6.3% of realtime,
+  VOSIM about 14.8% -> 6.3%, PAF about 13.3% -> 9.3%.
+  Rendered output differs from v1.0.2 only at the 16-bit
+  quantisation level (difference RMS about -105 dB or lower
+  relative to the signal).
 
 ### v1.0.2
 
