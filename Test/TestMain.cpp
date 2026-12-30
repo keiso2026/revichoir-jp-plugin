@@ -307,6 +307,120 @@ juce::AudioBuffer<float> renderHyaPhrases()
     return all;
 }
 
+// Word/sentence renders for the Gemini listening check
+// (gemini-listening-check.md) and the r-row / sokuon A/B.
+// Syllables are romaji tokens; "Q" is the small tsu, "N" the
+// moraic n. Selector notes: none=24 g=25 k=26 z=27 s=28 t=29
+// d=30 n=31 b=32 h=33 p=34 m=35 y=36 r=37 w=38 palatal=39
+// moraic-n=40 small-tsu=41; vowels a=12 i=14 u=16 e=17 o=19.
+juce::AudioBuffer<float> renderRomajiLines (
+    const std::vector<juce::String>& lines, double moraSec,
+    double gapSec)
+{
+    auto consNote = [] (char c) -> int
+    {
+        switch (c)
+        {
+            case 'g': return 25; case 'k': return 26;
+            case 'z': case 'j': return 27; case 's': return 28;
+            case 't': return 29; case 'd': return 30;
+            case 'n': return 31; case 'b': return 32;
+            case 'h': case 'f': return 33; case 'p': return 34;
+            case 'm': return 35; case 'y': return 36;
+            case 'r': return 37; case 'w': return 38;
+            default: return 24;
+        }
+    };
+    auto vowelNote = [] (char c) -> int
+    {
+        switch (c)
+        {
+            case 'a': return 12; case 'i': return 14;
+            case 'u': return 16; case 'e': return 17;
+            default: return 19; // o
+        }
+    };
+    std::vector<Ev> ev;
+    double t = 0.10;
+    int moraIndex = 0;
+    const int pitches[4] = { 62, 64, 61, 63 };
+    for (const auto& line : lines)
+    {
+        auto tokens = juce::StringArray::fromTokens (line, " ", "");
+        for (const auto& tok : tokens)
+        {
+            const int pitch = pitches[moraIndex++ % 4];
+            if (tok == "Q" || tok == "N")
+            {
+                ev.push_back (noteOnAt (t, tok == "Q" ? 41 : 40));
+            }
+            else
+            {
+                const auto s = tok.toStdString();
+                const char vowel = s.back();
+                juce::String cons = tok.dropLastCharacters (1);
+                bool palatal = false;
+                int cn = 24;
+                if (cons == "sh")      { cn = 28; palatal = true; }
+                else if (cons == "ch") { cn = 29; }
+                else if (cons == "ts") { cn = 29; }
+                else if (cons.length() == 2 && cons[1] == 'y')
+                {
+                    cn = consNote ((char) cons[0]);
+                    palatal = true;
+                }
+                else if (cons.isNotEmpty())
+                    cn = consNote ((char) cons[0]);
+                if (palatal)
+                    ev.push_back (noteOnAt (t, 39));
+                ev.push_back (noteOnAt (t, cn));
+                ev.push_back (noteOnAt (t, vowelNote (vowel)));
+            }
+            ev.push_back (noteOnAt (t + 0.02, pitch, 0.9f));
+            ev.push_back (noteOffAt (t + moraSec - 0.03, pitch));
+            t += moraSec;
+        }
+        t += gapSec;
+    }
+    P p; p.prepareToPlay (SR, 512); // FOF default preset
+    return renderEvents (p, ev, t + 0.40);
+}
+
+int renderGeminiCheck (const juce::File& dir)
+{
+    dir.createDirectory();
+    const std::vector<juce::String> words = {
+        "ko bu na", "kyo bu na", "sa ku ra", "ra ku da",
+        "ri N go", "ryu u", "ryo u ri", "hya ku", "hyo u",
+        "de N sha", "ga Q ko u", "shi N bu N", "tsu ku e",
+        "fu ji sa N", "chi zu", "ji ka N", "ha na bi",
+        "yu ki", "so ra", "de N wa", "ki Q pu", "re mo N",
+        "ro ku ga tsu", "byo u i N",
+    };
+    const std::vector<juce::String> sentences = {
+        "kyo u wa i i te N ki de su ne",
+        "hya ku e N no ri N go o ka i ma shi ta",
+        "sa ku ra no ha na ga sa ki ma shi ta",
+        "ryo u ri o ta be te de N sha de ka e ri ma su",
+    };
+    const std::vector<juce::String> compare = {
+        "ra ri ru re ro", "rya ryu ryo", "sa ku ra", "ra ku da",
+        "ri N go", "ryo u ri", "so ra", "re mo N",
+        "ro ku ga tsu", "ki Q pu", "ga Q ko u", "ki Q te",
+        "za Q shi", "ga Q ki",
+    };
+    int ok = 0;
+    ok += writeWav (dir.getChildFile ("gemini-check-words.wav"),
+                    renderRomajiLines (words, 0.34, 0.90)) ? 1 : 0;
+    ok += writeWav (dir.getChildFile ("gemini-check-sentences.wav"),
+                    renderRomajiLines (sentences, 0.32, 1.20)) ? 1 : 0;
+    ok += writeWav (dir.getChildFile ("r-tsu-compare.wav"),
+                    renderRomajiLines (compare, 0.34, 0.70)) ? 1 : 0;
+    std::printf ("wrote %d/3 gemini-check WAVs to %s\n", ok,
+                 dir.getFullPathName().toRawUTF8());
+    return ok == 3 ? 0 : 1;
+}
+
 int renderSamples (const juce::File& dir)
 {
     dir.createDirectory();
@@ -686,6 +800,14 @@ int main (int argc, char* argv[])
                                       renderHyaPhrases());
             std::printf ("%s hya-phrases.wav\n", ok ? "wrote" : "FAILED");
             return ok ? 0 : 1;
+        }
+    for (int i = 1; i < argc; ++i)
+        if (juce::String (argv[i]) == "--render-gemini-check")
+        {
+            const auto dir = i + 1 < argc
+                ? juce::File (argv[i + 1])
+                : juce::File::getCurrentWorkingDirectory().getChildFile ("samples");
+            return renderGeminiCheck (dir);
         }
     for (int i = 1; i < argc; ++i)
         if (juce::String (argv[i]) == "--render-midi" && i + 6 < argc)
@@ -1074,6 +1196,50 @@ int main (int argc, char* argv[])
         const double during = statsOf (buf, 0.56, 0.62).rms;
         std::printf ("INFO small tsu rms before %.4f during %.4f\n", before, during);
         check (before > 0.03 && during < 0.02, "small tsu cuts the choir");
+    }
+    {
+        // v1.0.5: geminate attack after a small tsu is tenser
+        // than a plain onset, and the tsu gap itself is silent
+        // almost immediately. ka alone vs ga-Q-ko style sequence
+        // simplified to ka / Q+ka with identical timing.
+        auto renderKa = [] (bool withTsu)
+        {
+            auto p = makeProc (0);
+            std::vector<Ev> ev;
+            if (withTsu)
+            {
+                ev.push_back (noteOnAt (0.0, 41));
+                ev.push_back (noteOnAt (0.02, 62, 0.9f));
+                ev.push_back (noteOffAt (0.30, 62));
+            }
+            ev.push_back (noteOnAt (0.34, 26));
+            ev.push_back (noteOnAt (0.34, 12));
+            ev.push_back (noteOnAt (0.36, 62, 0.9f));
+            return renderEvents (*p, ev, 1.0);
+        };
+        auto plain = renderKa (false);
+        auto gem = renderKa (true);
+        // Burst window: closure 53 ms after the 0.36 note-on.
+        const double plainBurst = statsOf (plain, 0.413, 0.470).rms;
+        const double gemBurst = statsOf (gem, 0.413, 0.470).rms;
+        const double gap = statsOf (gem, 0.10, 0.30).rms;
+        std::printf ("INFO tsu gap %.4f burst plain %.4f geminate %.4f\n",
+                     gap, plainBurst, gemBurst);
+        check (gap < 0.01, "small tsu gap is near-silent");
+        check (gemBurst > plainBurst * 1.10,
+               "geminate burst stronger after small tsu");
+    }
+    {
+        // v1.0.5: r release noise present before a front vowel
+        // too (ra onset window carries the release tick).
+        auto p = makeProc (0);
+        auto buf = renderEvents (*p,
+            { noteOnAt (0.0, 37), noteOnAt (0.0, 12),
+              noteOnAt (0.10, 60, 0.9f) }, 0.8);
+        const double rel = statsOf (buf, 0.134, 0.170).rms;
+        const double vowel = statsOf (buf, 0.35, 0.6).rms;
+        std::printf ("INFO ra release rms %.4f vowel %.4f\n", rel, vowel);
+        check (rel > vowel * 0.55, "ra release onset abrupt after tap");
     }
     {
         auto p = makeProc (0);
