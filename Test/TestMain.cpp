@@ -1,4 +1,4 @@
-// Headless DSP tests for ReviChoir (SPEC section 9).
+// Headless DSP tests for ReviChoir JP (SPEC section 9).
 // Build with -DREVICHOIR_BUILD_TESTS=ON and run from the project
 // folder (the example-MIDI test reads examples/). With
 // --render-samples [dir] it instead writes the listening WAVs
@@ -1255,6 +1255,48 @@ int main (int argc, char* argv[])
                && std::abs (getParam (p, P::outputParameterID) - 2.0f) < 0.01f,
                "user preset load restores values, Output untouched");
         check (p.deleteUserPreset (name), "user preset delete");
+    }
+
+    // --- Rename to ReviChoir JP (v1.0.4): display name and
+    //     legacy user-preset folder migration ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        check (p.getName() == "ReviChoir JP",
+               "rename: display name is ReviChoir JP");
+        check (keisoplug::getUserPresetDirectory().getParentDirectory()
+                   .getFileName() == "ReviChoir JP",
+               "rename: user preset folder follows the new name");
+
+        // Simulate a preset saved before the rename: write the
+        // file into the legacy folder only.
+        const juce::String name = "ReviChoir JP Legacy Test";
+        keisoplug::deleteUserPreset (name);
+        setParam (p, P::grainParameterID, 58.0f);
+        check (p.saveUserPreset (name), "legacy test: save to new folder");
+        const auto newFile = keisoplug::getUserPresetFile (name);
+        const auto legacyFile = keisoplug::getLegacyUserPresetFile (name);
+        legacyFile.getParentDirectory().createDirectory();
+        check (newFile.copyFileTo (legacyFile) && newFile.deleteFile(),
+               "legacy test: preset moved to legacy folder only");
+        check (p.userPresetExists (name)
+               && p.getUserPresetNames().contains (name),
+               "legacy preset is listed and exists");
+        setParam (p, P::grainParameterID, 5.0f);
+        check (p.loadUserPreset (name)
+               && std::abs (getParam (p, P::grainParameterID) - 58.0f) < 0.01f,
+               "legacy preset loads from the old folder");
+        // Saving again migrates it: new folder written, legacy gone.
+        setParam (p, P::grainParameterID, 61.0f);
+        check (p.saveUserPreset (name) && newFile.existsAsFile()
+               && ! legacyFile.existsAsFile(),
+               "saving migrates the preset to the new folder");
+        // Delete removes both copies so it cannot reappear.
+        legacyFile.getParentDirectory().createDirectory();
+        newFile.copyFileTo (legacyFile);
+        check (p.deleteUserPreset (name) && ! newFile.existsAsFile()
+               && ! legacyFile.existsAsFile()
+               && ! p.getUserPresetNames().contains (name),
+               "delete removes new and legacy copies");
     }
 
     // --- Program change: factory and user ---
