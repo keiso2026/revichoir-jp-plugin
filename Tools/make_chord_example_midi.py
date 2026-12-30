@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Chord example MIDI for ReviChoir: Furusato with harmony voices.
+"""Chord example MIDI for ReviChoir JP: Furusato with harmony voices.
 
 Song: lyrics/music copyright expired (lyricist 1876-1947,
 composer 1878-1941). Verse 1, C major, 3/4, 80 BPM. The melody

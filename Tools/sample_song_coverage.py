@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ReviChoir sample-song candidate syllable coverage.
+# ReviChoir JP sample-song candidate syllable coverage.
 # Lyrics below are kana transcriptions (pronunciation) of public-domain songs only.
 # Rights notes are in sample-song-candidates.md beside this script.
 import json

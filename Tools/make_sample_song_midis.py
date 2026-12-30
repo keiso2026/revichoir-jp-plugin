@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sample-song example MIDIs for ReviChoir: Kojo no Tsuki + Chatsumi.
+"""Sample-song example MIDIs for ReviChoir JP: Kojo no Tsuki + Chatsumi.
 
 Rights (checked 2026-12-29, see sample-song-candidates.md):
 - Kojo no Tsuki: lyrics Bansui Doi (d.1952), music Rentaro Taki
